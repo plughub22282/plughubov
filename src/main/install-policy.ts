@@ -27,11 +27,12 @@ export function assertUploadSizeLimit(
  */
 export function parsePriceToCents(price: string | undefined | null): number | null {
   if (!price) return null
-  const match = String(price).replace(',', '.').match(/(\d+(?:\.\d{1,2})?)/)
+  const match = String(price).match(/^\s*\$?\s*(\d+(?:[.,]\d{1,2})?)\s*\$?\s*$/)
   if (!match) return null
-  const value = Number(match[1])
+  const value = Number(match[1].replace(',', '.'))
   if (!isFinite(value) || value <= 0) return null
-  return Math.round(value * 100)
+  const cents = Math.round(value * 100)
+  return Number.isSafeInteger(cents) && cents <= 2_147_483_647 ? cents : null
 }
 
 /**

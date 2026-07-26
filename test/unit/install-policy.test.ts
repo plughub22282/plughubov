@@ -47,11 +47,16 @@ describe('цена в центах', () => {
     expect(parsePriceToCents('7.5')).toBe(750)
     expect(parsePriceToCents('7,25')).toBe(725)
     expect(parsePriceToCents('0.01')).toBe(1)
+    expect(parsePriceToCents('  $ 12.34  ')).toBe(1234)
   })
 
-  it('сохраняет текущую обработку отрицательных и очень больших значений', () => {
-    expect(parsePriceToCents('-2')).toBe(200)
-    expect(parsePriceToCents('999999999999999999999999')).toBeGreaterThan(Number.MAX_SAFE_INTEGER)
+  it('отклоняет отрицательные, неоднозначные и очень большие значения', () => {
+    expect(parsePriceToCents('-2')).toBeNull()
+    expect(parsePriceToCents('цена 10')).toBeNull()
+    expect(parsePriceToCents('1.234')).toBeNull()
+    expect(parsePriceToCents('999999999999999999999999')).toBeNull()
+    expect(parsePriceToCents('21474836.48')).toBeNull()
+    expect(parsePriceToCents('9'.repeat(400))).toBeNull()
   })
 
   it('отклоняет пустые, нулевые и нечисловые значения', () => {
