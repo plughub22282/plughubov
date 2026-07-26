@@ -121,8 +121,6 @@ export interface UploadAssetOptions {
 export interface CommunityPlugin extends Plugin {
   uploaderId?: string
   downloads?: number
-  likes?: number
-  likedByMe?: boolean
   price?: string
   paymentUrl?: string
   /** Пресеты: готовые аудиоклипы «с эффектами» / «без эффектов» для живого A/B-сравнения. */
@@ -252,8 +250,8 @@ export interface ReferralActionResult {
   error?: string
 }
 
-/** Результат обработки реферальной ссылки (plughub://ref/<code>) — см. main/referral.ts. */
-export interface ReferralDeepLinkResult extends ReferralActionResult {
+/** Код из реферальной ссылки, ожидающий явного подтверждения пользователя. */
+export interface ReferralDeepLinkRequest {
   code: string
 }
 
@@ -351,17 +349,14 @@ const api = {
     claim: (code: string): Promise<ReferralActionResult> =>
       ipcRenderer.invoke('referral:claim', code),
     redeem: (): Promise<ReferralRedeemResult> => ipcRenderer.invoke('referral:redeem'),
-    // Активация по ссылке (plughub://ref/<code>) — main обрабатывает клик по ссылке сам
-    // (см. src/main/index.ts) и рассылает результат сюда.
-    onDeepLinkResult: (cb: (result: ReferralDeepLinkResult) => void) => {
-      const handler = (_e: Electron.IpcRendererEvent, result: ReferralDeepLinkResult) => cb(result)
-      ipcRenderer.on('referral:deepLinkResult', handler)
-      return () => ipcRenderer.removeListener('referral:deepLinkResult', handler)
+    // Ссылка только предзаполняет код; claim запускается явной кнопкой в renderer.
+    onDeepLinkRequest: (cb: (request: ReferralDeepLinkRequest) => void) => {
+      const handler = (_e: Electron.IpcRendererEvent, request: ReferralDeepLinkRequest) => cb(request)
+      ipcRenderer.on('referral:deepLinkRequest', handler)
+      return () => ipcRenderer.removeListener('referral:deepLinkRequest', handler)
     },
-    // Подстраховка от гонки при холодном старте — забирает результат, если ссылку
-    // обработали до того, как окно успело подписаться на onDeepLinkResult.
-    consumeDeepLinkResult: (): Promise<ReferralDeepLinkResult | null> =>
-      ipcRenderer.invoke('referral:consumeDeepLinkResult')
+    consumeDeepLinkRequest: (): Promise<ReferralDeepLinkRequest | null> =>
+      ipcRenderer.invoke('referral:consumeDeepLinkRequest')
   },
 
   // Streak: подряд идущие дни входа, награды на 3/7/28 дне.
@@ -388,6 +383,8 @@ const api = {
   ai: {
     send: (messages: AiChatMsg[], isPremium?: boolean): Promise<AiSendResult> =>
       ipcRenderer.invoke('ai:send', { messages, isPremium }),
+    cancel: (requestId: string): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('ai:cancel', { requestId }),
     onChunk: (cb: (e: AiChunkEvent) => void) => {
       const handler = (_e: Electron.IpcRendererEvent, payload: AiChunkEvent) => cb(payload)
       ipcRenderer.on('ai:chunk', handler)
@@ -417,6 +414,7 @@ const api = {
 
   // Settings
   getSettings: (): Promise<AppSettings> => ipcRenderer.invoke('settings:get'),
+  getDefaultVst3Path: (): Promise<string> => ipcRenderer.invoke('settings:getDefaultVst3Path'),
   saveSettings: (s: AppSettings): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('settings:save', s),
 
@@ -475,8 +473,6 @@ const api = {
     ipcRenderer.invoke('community:upload', meta, filePath, iconPath, uploadId),
   bumpCommunityDownload: (id: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('community:bumpDownload', id),
-  setAssetLike: (id: string, liked: boolean): Promise<{ ok: boolean; likes?: number; likedByMe?: boolean; error?: string }> =>
-    ipcRenderer.invoke('assets:setLike', id, liked),
   deleteCommunityPlugin: (id: string): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('community:delete', id),
 

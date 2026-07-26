@@ -23,6 +23,8 @@ const {
   SUPABASE_SERVICE_ROLE_KEY,
   ADMIN_PASSWORD,
   SESSION_SECRET,
+  TRUST_PROXY,
+  NODE_ENV = 'development',
   PORT = 3000
 } = process.env
 
@@ -48,33 +50,99 @@ const admin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
 })
 
 const app = express()
-app.use(express.json())
+const isProduction = NODE_ENV === 'production'
+
+// req.ip участвует в ограничении попыток входа. Доверяем X-Forwarded-For только
+// когда оператор явно описал свой reverse proxy в окружении.
+if (TRUST_PROXY?.trim()) {
+  const value = TRUST_PROXY.trim()
+  app.set('trust proxy', /^\d+$/.test(value) ? Number(value) : value.split(',').map((item) => item.trim()))
+}
+
+app.disable('x-powered-by')
+app.use((_req, res, next) => {
+  res.set({
+    'Content-Security-Policy': [
+      "default-src 'self'",
+      "script-src 'self'",
+      "style-src 'self' 'unsafe-inline'",
+      "img-src 'self' data:",
+      "connect-src 'self'",
+      "font-src 'self'",
+      "object-src 'none'",
+      "frame-ancestors 'none'",
+      "base-uri 'self'",
+      "form-action 'self'"
+    ].join('; '),
+    'Cross-Origin-Opener-Policy': 'same-origin',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY'
+  })
+  if (isProduction) {
+    res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+  }
+  next()
+})
+app.use(express.json({ limit: '32kb' }))
 app.use(cookieParser())
+app.use('/api/admin', (_req, res, next) => {
+  res.set('Cache-Control', 'no-store')
+  next()
+})
 
 // ─── Сессия админа: HMAC-подписанный токен в httpOnly-cookie ─────────────────
 
 const SESSION_COOKIE = 'plughub_admin'
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000 // 12 часов
+const activeSessions = new Map() // sessionId -> expiresAt
+const sessionCookieOptions = {
+  httpOnly: true,
+  sameSite: 'strict',
+  secure: isProduction,
+  path: '/'
+}
 
 function sign(payload) {
   return crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('hex')
 }
 
-/** Выдать подписанный токен вида "<expiresAt>.<hmac>". */
+/** Выдать подписанный токен, который можно отозвать на сервере до истечения TTL. */
 function issueToken() {
-  const expiresAt = String(Date.now() + SESSION_TTL_MS)
-  return `${expiresAt}.${sign(expiresAt)}`
+  const now = Date.now()
+  for (const [sessionId, expiresAt] of activeSessions) {
+    if (expiresAt <= now) activeSessions.delete(sessionId)
+  }
+  const sessionId = crypto.randomBytes(32).toString('base64url')
+  const expiresAt = now + SESSION_TTL_MS
+  const payload = `${sessionId}.${expiresAt}`
+  activeSessions.set(sessionId, expiresAt)
+  return `${payload}.${sign(payload)}`
 }
 
-/** Проверить токен: корректная подпись и не истёк. */
+/** Проверить подпись, срок и наличие сессии в серверном списке активных. */
 function verifyToken(token) {
-  if (typeof token !== 'string' || !token.includes('.')) return false
-  const [expiresAt, mac] = token.split('.')
-  const expected = sign(expiresAt)
+  if (typeof token !== 'string') return false
+  const [sessionId, expiresAtRaw, mac, extra] = token.split('.')
+  if (!sessionId || !expiresAtRaw || !mac || extra) return false
+  const payload = `${sessionId}.${expiresAtRaw}`
+  const expected = sign(payload)
   // Постоянное по времени сравнение — защита от timing-атак на подпись.
   if (mac.length !== expected.length) return false
   if (!crypto.timingSafeEqual(Buffer.from(mac), Buffer.from(expected))) return false
-  return Number(expiresAt) > Date.now()
+  const expiresAt = Number(expiresAtRaw)
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
+    activeSessions.delete(sessionId)
+    return false
+  }
+  return activeSessions.get(sessionId) === expiresAt
+}
+
+function revokeToken(token) {
+  if (typeof token !== 'string') return
+  const sessionId = token.split('.')[0]
+  if (sessionId) activeSessions.delete(sessionId)
 }
 
 /** Постоянное по времени сравнение пароля. */
@@ -198,16 +266,13 @@ app.post('/api/admin/login', (req, res) => {
     return res.status(401).json({ error: 'Неверный пароль.' })
   }
   loginAttempts.delete(ip)
-  res.cookie(SESSION_COOKIE, issueToken(), {
-    httpOnly: true,
-    sameSite: 'lax',
-    maxAge: SESSION_TTL_MS
-  })
+  res.cookie(SESSION_COOKIE, issueToken(), { ...sessionCookieOptions, maxAge: SESSION_TTL_MS })
   res.json({ ok: true })
 })
 
 app.post('/api/admin/logout', (req, res) => {
-  res.clearCookie(SESSION_COOKIE)
+  revokeToken(req.cookies?.[SESSION_COOKIE])
+  res.clearCookie(SESSION_COOKIE, sessionCookieOptions)
   res.json({ ok: true })
 })
 
@@ -319,7 +384,7 @@ app.post('/api/admin/releases', requireAdmin, (req, res) => {
     if (!u) return null
     try {
       const parsed = new URL(u)
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+      if (parsed.protocol !== 'https:') return null
       return parsed.href
     } catch {
       return null
@@ -405,6 +470,7 @@ app.get('/', (req, res, next) => {
 app.use(express.static(path.join(__dirname, 'public')))
 
 app.get('/admin', (_req, res) => {
+  res.set('Cache-Control', 'no-store')
   res.sendFile(path.join(__dirname, 'public', 'admin.html'))
 })
 

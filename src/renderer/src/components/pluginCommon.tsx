@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react'
+import React, { useCallback, useState } from 'react'
 import type { Plugin, InstallProgress, UploadStep } from '../types'
 import { useI18n } from '../i18n'
 import { useTaste } from '../hooks/useTaste'
@@ -159,12 +159,8 @@ export function UploadSteps({ step, error, hasIcon }: {
 }) {
   const { t } = useI18n()
   const order = hasIcon ? UPLOAD_STEP_ORDER : UPLOAD_STEP_ORDER.filter((s) => s !== 'icon')
-  const lastGoodRef = useRef(0)
-  if (step && step !== 'error') {
-    const idx = order.indexOf(step)
-    if (idx >= 0) lastGoodRef.current = idx
-  }
-  const activeIndex = lastGoodRef.current
+  const stepIndex = step && step !== 'error' ? order.indexOf(step) : -1
+  const activeIndex = stepIndex >= 0 ? stepIndex : 0
   const isError = step === 'error'
 
   const labels: Record<UploadStep, string> = {
@@ -508,7 +504,7 @@ export interface CardLabels {
 }
 
 export interface PluginCardProps {
-  plugin: Plugin & { downloads?: number; likes?: number }
+  plugin: Plugin & { downloads?: number }
   progress: InstallProgress | null
   onInstall: (p: Plugin) => void
   /** Если задан — на карточке появляется кнопка удаления (для своих плагинов). */
@@ -868,7 +864,7 @@ export function PluginCard({
 // иконкой, категорией, разработчиком, версией и полным описанием плагина.
 
 export interface PluginDetailsModalProps {
-  plugin: Plugin & { downloads?: number; likes?: number }
+  plugin: Plugin & { downloads?: number }
   progress: InstallProgress | null
   onInstall: (p: Plugin) => void
   onDelete?: (p: Plugin) => void

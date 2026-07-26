@@ -49,9 +49,21 @@ export const HALF_LIFE_MS = 30 * 24 * 60 * 60 * 1000
 export const RECENT_CAP = 300
 // Защита от мусора из renderer.
 const MAX_STR = 120
+const UNSAFE_CATEGORY_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
+
+export function createCategoryStore(
+  source?: Record<string, Partial<CategoryStat>>
+): Record<string, CategoryStat> {
+  const categories = Object.create(null) as Record<string, CategoryStat>
+  for (const [category, raw] of Object.entries(source ?? {})) {
+    if (!category || UNSAFE_CATEGORY_KEYS.has(category)) continue
+    categories[category] = normalizeCategoryStat(category, raw)
+  }
+  return categories
+}
 
 export function emptyStore(): TasteStore {
-  return { version: 1, updatedAt: 0, totalEvents: 0, categories: {}, recent: [] }
+  return { version: 1, updatedAt: 0, totalEvents: 0, categories: createCategoryStore(), recent: [] }
 }
 
 /** Экспоненциальное затухание: доля вклада, дожившая за elapsed мс. */
@@ -92,7 +104,7 @@ function normalizeType(value: unknown): TasteEventType {
 export function applyTasteEvent(store: TasteStore, input: TasteRecordInput, now: number): TasteStore {
   const type = normalizeType(input.type)
   const category = cleanStr(input.category)
-  if (!category) return store
+  if (!category || UNSAFE_CATEGORY_KEYS.has(category)) return store
 
   const factor = store.updatedAt > 0 ? decayFactor(now - store.updatedAt) : 1
   if (factor < 1) {

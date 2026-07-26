@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo } from 'react'
+import React, { useCallback, useEffect, useId, useMemo } from 'react'
 import type { Tab } from '../types'
 import { useI18n } from '../i18n'
 import { useLibraryIndex, type LibraryItem } from '../hooks/useLibraryIndex'
@@ -234,12 +234,15 @@ export default function Home({ onNavigate, genre }: { onNavigate: (tab: Tab) => 
   }, [ensureLoaded])
 
   // Мягкий приоритет по жанру: совпадения по tags идут первыми, ничего не исключаем.
-  const genreMatch = (i: LibraryItem) => !!genre && !!i.tags?.some((tag) => tag.toLowerCase() === genre.toLowerCase())
+  const genreMatch = useCallback(
+    (item: LibraryItem) => !!genre && !!item.tags?.some((tag) => tag.toLowerCase() === genre.toLowerCase()),
+    [genre]
+  )
 
   const featured = useMemo(() => {
     if (hasSignal) return personalize(items, itemCategory, itemTags).slice(0, 8)
     return [...pickSample(items, 8)].sort((a, b) => Number(genreMatch(b)) - Number(genreMatch(a)))
-  }, [items, genre, hasSignal, personalize])
+  }, [items, genreMatch, hasSignal, personalize])
 
   const dailyDrop = useMemo(() => {
     const sample = pickDailySample(items, 5, new Date().toDateString())
@@ -251,7 +254,7 @@ export default function Home({ onNavigate, genre }: { onNavigate: (tab: Tab) => 
       .filter((i) => !!i.previewUrl)
       .sort((a, b) => Number(genreMatch(b)) - Number(genreMatch(a)) || (b.downloads ?? 0) - (a.downloads ?? 0))
     return (hasSignal ? personalize(ranked, itemCategory, itemTags) : ranked).slice(0, 6)
-  }, [items, genre, hasSignal, personalize])
+  }, [items, genreMatch, hasSignal, personalize])
 
   const topAuthors = useMemo(() => {
     const map = new Map<string, AuthorRank>()

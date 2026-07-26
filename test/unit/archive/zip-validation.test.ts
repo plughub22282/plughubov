@@ -320,10 +320,10 @@ describe('findZipEntry — лимиты (границы >, порядок про
     await expect(findZipEntry(p, alwaysFalse)).resolves.toBe(false)
   })
 
-  it('directory entries не увеличивают fileCount (MAX+1 папок → NO_CONTENT, не TOO_MANY)', async () => {
+  it('directory entries учитываются в общем лимите central directory', async () => {
     const dirs = Array.from({ length: MAX_EXTRACTED_FILES + 1 }, (_v, i) => ({ name: `d${i}/` }))
     const p = writeZip(dirs)
-    await expect(findZipEntry(p, alwaysFalse)).rejects.toThrow(NO_CONTENT_MESSAGE)
+    await expect(findZipEntry(p, alwaysFalse)).rejects.toThrow(TOO_MANY_MESSAGE)
   })
 
   it('размер ровно MAX_SINGLE_FILE_BYTES разрешён (граница >, не throw)', async () => {

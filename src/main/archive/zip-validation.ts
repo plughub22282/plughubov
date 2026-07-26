@@ -19,8 +19,8 @@ const ZIP_MAGIC_VALUES = new Set(['504b0304', '504b0506', '504b0708'])
 // объявить гигантское содержимое. Лимитируем число файлов и суммарный распакованный
 // размер; превышение прерывает extract-zip (исключение из onEntry → reject).
 export const MAX_EXTRACTED_FILES = 10_000
-export const MAX_SINGLE_FILE_BYTES = 4 * 1024 * 1024 * 1024 // 4 GiB на файл
-export const MAX_TOTAL_UNCOMPRESSED_BYTES = 4 * 1024 * 1024 * 1024 // 4 GiB суммарно
+export const MAX_SINGLE_FILE_BYTES = 1 * 1024 * 1024 * 1024 // 1 GiB на файл
+export const MAX_TOTAL_UNCOMPRESSED_BYTES = 1 * 1024 * 1024 * 1024 // 1 GiB суммарно
 
 // Сколько байт записи из архива буферизуем в памяти для проверки magic-байтов
 // (FLP/WAV/MP3/... заголовки укладываются в первые несколько КБ; 1 МиБ — щедрый запас
@@ -74,7 +74,7 @@ export async function findZipEntry(
   }
 
   return new Promise<boolean>((resolvePromise, rejectPromise) => {
-    let fileCount = 0
+    let entryCount = 0
     let totalBytes = 0
     let sawFile = false
     let settled = false
@@ -100,16 +100,16 @@ export async function findZipEntry(
 
       zipfile.on('entry', (entry) => {
         if (settled) return
+        entryCount += 1
+        if (entryCount > MAX_EXTRACTED_FILES) {
+          finish(new Error('В архиве слишком много файлов.'))
+          return
+        }
         if (/\/$/.test(entry.fileName)) {
           zipfile.readEntry()
           return
         }
 
-        fileCount += 1
-        if (fileCount > MAX_EXTRACTED_FILES) {
-          finish(new Error('В архиве слишком много файлов.'))
-          return
-        }
         const size = Number(entry.uncompressedSize) || 0
         if (size > MAX_SINGLE_FILE_BYTES) {
           finish(new Error('Файл внутри архива слишком большой.'))

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useI18n } from '../i18n'
 import { Toggle } from './Toggle'
 import { stopAnyPreview, registerActivePreview } from './previewPlayback'
@@ -163,8 +163,12 @@ export function AudioPlayerBar({ url, track, onDuration, limitSec, onPlay }: Aud
   } = usePlayer()
   const reportedRef = useRef(false)
   const lastVolumeRef = useRef(volume || 1)
-  const waveform = useRef(makeWaveform(url))
+  const waveform = useMemo(() => makeWaveform(url), [url])
   const waveRef = useRef<HTMLButtonElement | null>(null)
+
+  useEffect(() => {
+    if (volume > 0) lastVolumeRef.current = volume
+  }, [volume])
 
   useEffect(() => {
     const el = waveRef.current
@@ -172,7 +176,6 @@ export function AudioPlayerBar({ url, track, onDuration, limitSec, onPlay }: Aud
     return attachWaveRipple(el)
   }, [])
 
-  if (volume > 0) lastVolumeRef.current = volume
   const trackLimitSec = limitSec ?? track?.limitSec
   const playerTrack: PlayerTrack = {
     id: track?.id ?? url,
@@ -294,7 +297,7 @@ export function AudioPlayerBar({ url, track, onDuration, limitSec, onPlay }: Aud
       >
         <span className="pointer-events-none absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-white/8" />
         <span className="wave-layer wave-layer-muted">
-          {waveform.current.map((height, index) => (
+          {waveform.map((height, index) => (
             <span
               key={`muted-${index}`}
               className="wave-bar"
@@ -306,7 +309,7 @@ export function AudioPlayerBar({ url, track, onDuration, limitSec, onPlay }: Aud
           className="wave-layer wave-layer-active"
           style={{ clipPath: `inset(0 ${Math.max(0, 100 - timelinePct)}% 0 0)` }}
         >
-          {waveform.current.map((height, index) => (
+          {waveform.map((height, index) => (
             <span
               key={`active-${index}`}
               className="wave-bar"
@@ -370,7 +373,7 @@ export function PresetComparePlayer({ wetUrl, dryUrl, onDuration, stickers, onPl
   const [volume, setVolume] = useState(1)
   const [muted, setMuted] = useState(false)
   const [mode, setMode] = useState<'wet' | 'dry'>('wet')
-  const waveform = useRef(makeWaveform(wetUrl))
+  const waveform = useMemo(() => makeWaveform(wetUrl), [wetUrl])
   const waveRef = useRef<HTMLButtonElement | null>(null)
 
   useEffect(() => {
@@ -563,7 +566,7 @@ export function PresetComparePlayer({ wetUrl, dryUrl, onDuration, stickers, onPl
       >
         <span className="pointer-events-none absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-white/8" />
         <span className="wave-layer wave-layer-muted">
-          {waveform.current.map((height, index) => (
+          {waveform.map((height, index) => (
             <span
               key={`muted-${index}`}
               className="wave-bar"
@@ -575,7 +578,7 @@ export function PresetComparePlayer({ wetUrl, dryUrl, onDuration, stickers, onPl
           className="wave-layer wave-layer-active"
           style={{ clipPath: `inset(0 ${Math.max(0, 100 - timelinePct)}% 0 0)` }}
         >
-          {waveform.current.map((height, index) => (
+          {waveform.map((height, index) => (
             <span
               key={`active-${index}`}
               className="wave-bar"

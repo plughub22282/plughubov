@@ -16,17 +16,20 @@ function isSymlinkEntry(entry: ZipEntryLike): boolean {
 }
 
 export function makeZipExtractionGuard(): (entry: ZipEntryLike) => void {
-  let fileCount = 0
+  let entryCount = 0
   let totalBytes = 0
   return (entry: ZipEntryLike): void => {
-    if (entry.fileName.endsWith('/')) return
-    if (isSymlinkEntry(entry)) {
+    const isDirectory = entry.fileName.endsWith('/')
+    if (!isDirectory && isSymlinkEntry(entry)) {
       throw new Error('Символические ссылки внутри ZIP-архива запрещены.')
     }
-    fileCount += 1
-    if (fileCount > MAX_EXTRACTED_FILES) {
+    // extract-zip создаёт каталог до onEntry, поэтому лимит должен учитывать
+    // каждую запись central directory, а не только обычные файлы.
+    entryCount += 1
+    if (entryCount > MAX_EXTRACTED_FILES) {
       throw new Error('В архиве слишком много файлов.')
     }
+    if (isDirectory) return
     const size = Number(entry.uncompressedSize) || 0
     if (size > MAX_SINGLE_FILE_BYTES) {
       throw new Error('Файл внутри архива слишком большой.')

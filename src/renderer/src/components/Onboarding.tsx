@@ -41,9 +41,6 @@ export default function Onboarding({
   const [error, setError] = useState<string | null>(null)
   const [pendingGenre, setPendingGenre] = useState<string | null>(null)
 
-  const skip = () => (step === 'daw' ? setStep('genre') : void persist(null))
-  useEscapeToClose(skip, step !== 'value' && step !== 'done' && !busy)
-
   const persist = async (finalGenre: string | null) => {
     setBusy(true)
     setError(null)
@@ -59,6 +56,9 @@ export default function Onboarding({
       setBusy(false)
     }
   }
+
+  const skip = () => (step === 'daw' ? setStep('genre') : void persist(null))
+  useEscapeToClose(skip, step !== 'value' && step !== 'done' && !busy)
 
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center px-6 backdrop-blur-sm bg-black/50">

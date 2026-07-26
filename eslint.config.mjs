@@ -1,9 +1,8 @@
 import js from '@eslint/js'
 import tseslint from 'typescript-eslint'
-import react from 'eslint-plugin-react'
 import reactHooks from 'eslint-plugin-react-hooks'
 
-// Flat config, ESLint 9. Подэтап 1: baseline без type-aware linting (быстрее, проще;
+// Flat config, ESLint 10. Подэтап 1: baseline без type-aware linting (быстрее, проще;
 // проектную программу можно подключить отдельным изменением при необходимости).
 //
 // Философия «храповика»: legacy-код (renderer, main) в этом подэтапе не трогаем
@@ -22,17 +21,7 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
 
-  // Renderer: React 17+ JSX-transform (jsx: react-jsx) — react-in-jsx-scope выключаем
-  // официальным пресетом jsx-runtime (это исправление, а не подавление правила).
-  {
-    files: ['src/renderer/**/*.{ts,tsx}'],
-    ...react.configs.flat.recommended,
-    settings: { react: { version: 'detect' } }
-  },
-  {
-    files: ['src/renderer/**/*.{ts,tsx}'],
-    ...react.configs.flat['jsx-runtime']
-  },
+  // JSX проверяется TypeScript-компилятором; правила корректности хуков подключаем ниже.
   {
     files: ['src/renderer/**/*.{ts,tsx}'],
     plugins: { 'react-hooks': reactHooks },

@@ -55,8 +55,10 @@ export default function Catalog() {
   }, [record])
 
   useEffect(() => {
-    fetchPlugins()
-    refreshQuota()
+    queueMicrotask(() => {
+      void fetchPlugins()
+      void refreshQuota()
+    })
     const unsub = window.api.onInstallProgress((p) => {
       setProgressMap((prev) => ({ ...prev, [p.pluginId]: p }))
       // Реальный прогресс пришёл — синхронный pending больше не нужен.

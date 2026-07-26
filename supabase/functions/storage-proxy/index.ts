@@ -22,8 +22,20 @@ import { AwsClient } from 'npm:aws4fetch@1'
 
 const STORAGE_ENDPOINT = (Deno.env.get('STORAGE_ENDPOINT') ?? 'https://s3.cloud.ru').replace(/\/+$/, '')
 const STORAGE_BUCKET = Deno.env.get('STORAGE_BUCKET') ?? ''
+function defaultPublicBaseUrl(endpoint: string, bucket: string): string {
+  if (!bucket) return ''
+  try {
+    const url = new URL(endpoint)
+    if (url.hostname === 's3.cloud.ru' && !url.pathname.replace(/\/+$/, '')) {
+      return `${url.protocol}//${bucket}.${url.hostname}`
+    }
+  } catch {
+    // requireStorageConfig() вернёт безопасную серверную ошибку для плохой конфигурации.
+  }
+  return `${endpoint}/${bucket}`
+}
 const STORAGE_PUBLIC_BASE_URL = (
-  Deno.env.get('STORAGE_PUBLIC_BASE_URL') ?? (STORAGE_BUCKET ? `${STORAGE_ENDPOINT}/${STORAGE_BUCKET}` : '')
+  Deno.env.get('STORAGE_PUBLIC_BASE_URL') ?? defaultPublicBaseUrl(STORAGE_ENDPOINT, STORAGE_BUCKET)
 ).replace(/\/+$/, '')
 const STORAGE_REGION = Deno.env.get('STORAGE_REGION') ?? 'ru-central-1'
 const STORAGE_ACCESS_KEY_ID = Deno.env.get('STORAGE_ACCESS_KEY_ID') ?? ''
@@ -38,6 +50,22 @@ const MAX_UPLOAD_BYTES = 1 * 1024 * 1024 * 1024 // 1 ГБ — зеркалит �
 const ASSET_KINDS = ['flp', 'template', 'loop', 'drumkit', 'beat', 'preset']
 const NAMESPACES = ['catalog', 'community'] as const
 type Namespace = (typeof NAMESPACES)[number]
+const CONTENT_TYPE_BY_EXT: Record<string, string> = {
+  zip: 'application/zip',
+  flp: 'application/octet-stream',
+  vstpreset: 'application/octet-stream',
+  fxp: 'application/octet-stream',
+  wav: 'audio/wav',
+  mp3: 'audio/mpeg',
+  flac: 'audio/flac',
+  ogg: 'audio/ogg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp'
+}
 
 class HttpError extends Error {
   status: number
@@ -89,6 +117,20 @@ function isSafeKeySegment(key: string): boolean {
     !key.includes('\\') &&
     !/[\x00-\x1f]/.test(key)
   )
+}
+
+function validatedContentType(key: string, value: unknown): string {
+  const fileName = key.split('/').pop() ?? ''
+  const ext = fileName.includes('.') ? fileName.split('.').pop()?.toLowerCase() ?? '' : ''
+  const expected = CONTENT_TYPE_BY_EXT[ext]
+  if (!expected) throw new HttpError(400, 'Тип файла не разрешён для загрузки.')
+  const supplied = typeof value === 'string' && value.trim()
+    ? value.trim().toLowerCase()
+    : 'application/octet-stream'
+  if (supplied !== expected) {
+    throw new HttpError(400, 'Content-Type не соответствует расширению файла.')
+  }
+  return expected
 }
 
 /** Клиент, который auth.getUser()/rpc() выполняет от имени реального вызывающего. */
@@ -152,7 +194,7 @@ async function handlePresignUpload(req: Request) {
   if (body.size > MAX_UPLOAD_BYTES) {
     throw new HttpError(413, 'Файл слишком большой для загрузки.')
   }
-  const contentType = typeof body.contentType === 'string' && body.contentType ? body.contentType : 'application/octet-stream'
+  const contentType = validatedContentType(body.key, body.contentType)
 
   const { fullKey } = await resolveFullKey(req, namespace as Namespace, body.key)
 

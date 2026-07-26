@@ -28,7 +28,7 @@ const execFileAsync = promisify(execFile)
 const DEVICE_SALT = 'plughub-device-v1'
 
 /**
- * Стабильный идентификатор установки Windows (реестр). Приложение и так под админом.
+ * Стабильный идентификатор установки Windows из доступной для чтения ветки HKLM.
  * Асинхронный вызов: execFileSync блокировал единственный поток main-процесса
  * (а с ним — обработку всех IPC) на всё время работы reg.exe, до 4 секунд по таймауту.
  */
@@ -152,7 +152,7 @@ const REWARD_DAYS = 14
 // TODO: заменить на реальный домен после деплоя web/ (см. web/README.md).
 // Используется только для сборки ссылки-приглашения (SITE_URL + /r/<code>) —
 // сама активация не зависит от домена, страница на сайте лишь показывает код
-// и пытается открыть приложение по ссылке plughub://ref/<code>.
+// и предлагает открыть приложение по ссылке plughub://ref/<code>.
 const SITE_URL = 'https://plughub.app'
 
 function rpcRow<T>(data: unknown): T | undefined {
@@ -261,21 +261,16 @@ export async function redeemReferralRewards(): Promise<ReferralRedeemResult> {
 
 // ─── Приглашение по ссылке (plughub://ref/<code>) ────────────────────────────
 //
-// Помимо ручного ввода, код теперь можно передать ссылкой — регистрацию протокола
-// и разбор argv/open-url см. в src/main/index.ts. Сюда долетает уже голый код,
-// дальше он идёт через тот же claim_referral(), что и ручной ввод: сервер не
-// различает источник кода, поэтому антиабуз-логика не дублируется.
+// Помимо ручного ввода, код можно передать ссылкой — регистрацию протокола и
+// разбор argv/open-url см. в src/main/index.ts. Ссылка только предзаполняет код:
+// необратимый claim выполняется после явного клика пользователя в renderer.
 
-export interface ReferralDeepLinkResult extends ReferralActionResult {
+export interface ReferralDeepLinkRequest {
   code: string
 }
 
-/** Код, дождавшийся входа пользователя (ссылку открыли до авторизации в приложении). */
-let pendingLinkCode: string | null = null
-/** Последний результат обработки ссылки — подстраховка от гонки при холодном старте:
- *  окно может ещё не успеть подписаться на 'referral:deepLinkResult', когда ссылка
- *  уже обработана, поэтому рендерер дополнительно «дотягивается» за ним сам. */
-let lastDeepLinkResult: ReferralDeepLinkResult | null = null
+/** Последний код — подстраховка от гонки при холодном старте окна. */
+let lastDeepLinkRequest: ReferralDeepLinkRequest | null = null
 
 /** Достаёт код из plughub://ref/<CODE> или plughub://ref?code=<CODE>. Иначе — null. */
 export function parseReferralDeepLink(raw: string): string | null {
@@ -287,44 +282,32 @@ export function parseReferralDeepLink(raw: string): string | null {
   }
   if (url.protocol !== 'plughub:' || url.hostname !== 'ref') return null
   const fromQuery = url.searchParams.get('code')
-  const fromPath = decodeURIComponent(url.pathname.replace(/^\/+/, ''))
-  const code = (fromQuery || fromPath || '').trim()
-  return code || null
+  let fromPath: string
+  try {
+    fromPath = decodeURIComponent(url.pathname.replace(/^\/+/, ''))
+  } catch {
+    return null
+  }
+  const code = (fromQuery || fromPath || '').trim().toUpperCase()
+  return /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code) ? code : null
 }
 
-function broadcastDeepLinkResult(result: ReferralDeepLinkResult): void {
-  lastDeepLinkResult = result
+function broadcastDeepLinkRequest(request: ReferralDeepLinkRequest): void {
+  lastDeepLinkRequest = request
   for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) win.webContents.send('referral:deepLinkResult', result)
+    if (!win.isDestroyed()) win.webContents.send('referral:deepLinkRequest', request)
   }
 }
 
 /**
- * Обрабатывает переход по реферальной ссылке. Если пользователь уже вошёл — код
- * активируется сразу. Если нет — запоминается и активируется автоматически сразу
- * после входа (см. подписку ниже).
+ * Обрабатывает переход по реферальной ссылке без изменения referred_by: renderer
+ * получает код, показывает его пользователю и просит явно подтвердить активацию.
  */
-export async function handleReferralDeepLink(rawCode: string): Promise<void> {
-  const code = (rawCode ?? '').trim()
-  if (!code) return
-
-  const { data: sess } = await supabase.auth.getSession()
-  if (!sess.session) {
-    pendingLinkCode = code
-    return
-  }
-  const res = await claimReferral(code)
-  broadcastDeepLinkResult({ ...res, code })
+export function handleReferralDeepLink(rawCode: string): void {
+  const code = (rawCode ?? '').trim().toUpperCase()
+  if (!/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code)) return
+  broadcastDeepLinkRequest({ code })
 }
-
-// Как только пользователь входит — если ссылку открывали до авторизации, код
-// активируется сам, без повторного клика в приложении.
-supabase.auth.onAuthStateChange((event, session) => {
-  if (event !== 'SIGNED_IN' || !session || !pendingLinkCode) return
-  const code = pendingLinkCode
-  pendingLinkCode = null
-  claimReferral(code).then((res) => broadcastDeepLinkResult({ ...res, code }))
-})
 
 // ─── IPC ────────────────────────────────────────────────────────────────────────
 
@@ -353,13 +336,13 @@ export function registerReferralIpc(): void {
     if (blocked) return blocked
     return redeemReferralRewards()
   })
-  // Рендерер вызывает это один раз при монтировании — забирает результат ссылки,
-  // если она была обработана до того, как окно успело подписаться на push-событие.
-  ipcMain.handle('referral:consumeDeepLinkResult', (event) => {
+  // Рендерер вызывает это один раз при монтировании — забирает код ссылки,
+  // если окно не успело подписаться на push-событие при холодном старте.
+  ipcMain.handle('referral:consumeDeepLinkRequest', (event) => {
     const blocked = rejectUntrustedSender(event)
     if (blocked) return null
-    const result = lastDeepLinkResult
-    lastDeepLinkResult = null
-    return result
+    const request = lastDeepLinkRequest
+    lastDeepLinkRequest = null
+    return request
   })
 }

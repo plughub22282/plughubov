@@ -23,32 +23,35 @@ export function useStreak(status: UiAuthStatus): UseStreak {
   useEffect(() => {
     let cancelled = false
 
-    if (status !== 'signedIn') {
-      touchedRef.current = false
-      setStreakCount(0)
-      setRewardPending(false)
-      setRewardStage(0)
-      setLoading(false)
-      setError(null)
-      return () => { cancelled = true }
-    }
-
-    if (touchedRef.current) return () => { cancelled = true }
-    touchedRef.current = true
-    setLoading(true)
-    setError(null)
-
-    window.api.streak.touch().then((res) => {
+    queueMicrotask(() => {
       if (cancelled) return
-      if (!res.ok) {
-        setError(res.error ?? 'Не удалось обновить стрик.')
+      if (status !== 'signedIn') {
+        touchedRef.current = false
+        setStreakCount(0)
+        setRewardPending(false)
+        setRewardStage(0)
+        setLoading(false)
+        setError(null)
         return
       }
-      setStreakCount(res.streakCount ?? 0)
-      setRewardPending(!!res.rewardPending)
-      setRewardStage(res.rewardStage ?? 0)
-    }).finally(() => {
-      if (!cancelled) setLoading(false)
+
+      if (touchedRef.current) return
+      touchedRef.current = true
+      setLoading(true)
+      setError(null)
+
+      window.api.streak.touch().then((res) => {
+        if (cancelled) return
+        if (!res.ok) {
+          setError(res.error ?? 'Не удалось обновить стрик.')
+          return
+        }
+        setStreakCount(res.streakCount ?? 0)
+        setRewardPending(!!res.rewardPending)
+        setRewardStage(res.rewardStage ?? 0)
+      }).finally(() => {
+        if (!cancelled) setLoading(false)
+      })
     })
 
     return () => { cancelled = true }
