@@ -2,7 +2,6 @@ import {
   app,
   BrowserWindow,
   ipcMain,
-  type IpcMainInvokeEvent,
   dialog,
   shell,
   nativeTheme,
@@ -44,6 +43,7 @@ import {
 } from '../shared/hashtags'
 import { buildRendererCsp, STORAGE_PUBLIC_BASE_URL } from '../shared/renderer-security'
 import { toSafeError } from './errors'
+import { rejectUntrustedSender } from './ipc-security'
 import { downloadRateFor } from './download-safety'
 import { downloadFile } from './download-file'
 import { withVst3WriteError } from './vst3-write-error'
@@ -156,16 +156,6 @@ function getSettingsPath(): string {
 
 function getInstalledDbPath(): string {
   return join(app.getPath('userData'), 'installed.json')
-}
-
-function isTrustedSender(event: IpcMainInvokeEvent, win: BrowserWindow): boolean {
-  return !win.isDestroyed() && event.senderFrame?.top === win.webContents.mainFrame
-}
-
-function rejectUntrustedSender(event: IpcMainInvokeEvent, win: BrowserWindow): { ok: false; error: string } | null {
-  if (isTrustedSender(event, win)) return null
-  console.warn('[security] blocked IPC from untrusted sender:', event.senderFrame?.url ?? 'unknown')
-  return { ok: false, error: 'Недоверенный источник IPC-вызова.' }
 }
 
 function isHttpUrl(value: string): boolean {

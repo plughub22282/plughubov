@@ -19,6 +19,11 @@ type FakeWindow = {
   }
 }
 
+type TrustedSenderWithExpectedWindow = (
+  event: IpcMainInvokeEvent,
+  expectedWindow?: FakeWindow
+) => boolean
+
 function makeEvent(senderFrame?: { top: object; url: string }): IpcMainInvokeEvent {
   return {
     sender: { id: 42 },
@@ -60,6 +65,19 @@ describe('isTrustedSender', () => {
     fromWebContents.mockReturnValue(makeWindow(mainFrame, true) as never)
 
     expect(isTrustedSender(makeEvent({ top: mainFrame, url: 'file:///app/index.html' }))).toBe(false)
+  })
+
+  it('отклоняет отправителя из другого окна, когда обработчик привязан к ожидаемому окну', () => {
+    const senderFrame = {}
+    const expectedFrame = {}
+    const senderWindow = makeWindow(senderFrame)
+    const expectedWindow = makeWindow(expectedFrame)
+    fromWebContents.mockReturnValue(senderWindow as never)
+
+    expect((isTrustedSender as TrustedSenderWithExpectedWindow)(
+      makeEvent({ top: senderFrame, url: 'file:///other/index.html' }),
+      expectedWindow
+    )).toBe(false)
   })
 
   it('отклоняет дочерний или отсутствующий senderFrame', () => {
