@@ -692,7 +692,7 @@ export function ConfirmDialog({ title, body, onConfirm, onCancel }: ConfirmDialo
   )
 }
 
-export function PluginCard({
+export const PluginCard = React.memo(function PluginCard({
   plugin, progress, onInstall, onDelete, labels, previewUrl, previewLimitSec, previewWetUrl, previewDryUrl, price, onBuy,
   showArchive, onArchive, pending, onOpenDetails, fallbackIcon
 }: PluginCardProps) {
@@ -857,7 +857,7 @@ export function PluginCard({
       </div>
     </div>
   )
-}
+})
 
 // ─── Plugin Details Modal ─────────────────────────────────────────────────────
 // Открывается по клику на карточку (Каталог/Маркетплейс) — крупная карточка с
