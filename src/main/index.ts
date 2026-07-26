@@ -7,7 +7,7 @@ import {
   nativeTheme,
   session
 } from 'electron'
-import { join, relative, resolve, isAbsolute } from 'path'
+import { join, resolve } from 'path'
 import {
   existsSync,
   mkdirSync,
@@ -41,9 +41,19 @@ import {
   appendHashtagsToText,
   normalizeHashtags
 } from '../shared/hashtags'
-import { buildRendererCsp, STORAGE_PUBLIC_BASE_URL } from '../shared/renderer-security'
+import { buildRendererCsp } from '../shared/renderer-security'
 import { toSafeError } from './errors'
 import { rejectUntrustedSender } from './ipc-security'
+import {
+  DEEP_LINK_PROTOCOL,
+  extractDeepLink,
+  isHttpUrl,
+  isLegacyGlobalVst3Path,
+  isSafeExternalPaymentUrl,
+  isValidVst3Path,
+  objectKeyFromPublicUrl,
+  slugify
+} from './path-url-policy'
 import { downloadRateFor } from './download-safety'
 import { downloadFile } from './download-file'
 import { withVst3WriteError } from './vst3-write-error'
@@ -142,47 +152,12 @@ function getDefaultVst3Path(): string {
   return join(homedir(), '.vst3')
 }
 
-function isLegacyGlobalVst3Path(value: unknown): boolean {
-  if (typeof value !== 'string') return false
-  const normalized = resolve(value)
-  if (platform() === 'win32') return normalized === resolve('C:\\Program Files\\Common Files\\VST3')
-  if (platform() === 'darwin') return normalized === resolve('/Library/Audio/Plug-Ins/VST3')
-  return false
-}
-
 function getSettingsPath(): string {
   return join(app.getPath('userData'), 'settings.json')
 }
 
 function getInstalledDbPath(): string {
   return join(app.getPath('userData'), 'installed.json')
-}
-
-function isHttpUrl(value: string): boolean {
-  try {
-    const url = new URL(value)
-    return url.protocol === 'https:' || url.protocol === 'http:'
-  } catch {
-    return false
-  }
-}
-
-/** Обратное преобразование publicUrl → ключ объекта относительно namespace (для удаления). */
-function objectKeyFromPublicUrl(value: string | null | undefined, namespacePrefix: string): string | null {
-  if (!value) return null
-  const prefix = `${STORAGE_PUBLIC_BASE_URL}/${namespacePrefix}/`
-  if (!value.startsWith(prefix)) return null
-  try {
-    const key = decodeURIComponent(value.slice(prefix.length))
-    return key && !key.includes('..') ? key : null
-  } catch {
-    return null
-  }
-}
-
-function isSubpath(parent: string, child: string): boolean {
-  const rel = relative(resolve(parent), resolve(child))
-  return !!rel && !rel.startsWith('..') && !rel.includes(':')
 }
 
 // ─── Settings helpers ─────────────────────────────────────────────────────────
@@ -218,45 +193,6 @@ function loadSettings(): Promise<AppSettings> {
 
 function saveSettings(settings: AppSettings): Promise<void> {
   return getSettingsFile().write(settings)
-}
-
-/**
- * Каталоги, куда нельзя направлять vst3Path, даже если запрос пришёл от доверенного
- * фрейма. Приложение работает без повышения прав; запрет системных и автозагрузочных
- * путей остаётся defense-in-depth на случай компрометации renderer.
- */
-function getForbiddenVst3Roots(): string[] {
-  const roots: string[] = []
-  if (process.env.SystemRoot) roots.push(process.env.SystemRoot) // C:\Windows
-  if (process.env.ProgramData) {
-    roots.push(join(process.env.ProgramData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'StartUp'))
-  }
-  if (process.env.APPDATA) {
-    roots.push(join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup'))
-  }
-  return roots.map((r) => resolve(r))
-}
-
-// vst3Path в обычном UI всегда приходит из dialog:selectFolder, но на стороне main
-// это никак не гарантировано — settings:save должен сам отвергать мусорные/опасные значения.
-function isValidVst3Path(p: unknown): p is string {
-  if (typeof p !== 'string' || !p.trim() || !isAbsolute(p)) return false
-
-  const resolved = resolve(p)
-  if (resolve(resolved, '..') === resolved) return false // корень диска ("C:\\", "/") — слишком широко
-
-  const forbidden = getForbiddenVst3Roots()
-  if (forbidden.some((root) => resolved === root || isSubpath(root, resolved) || isSubpath(resolved, root))) {
-    return false
-  }
-
-  try {
-    // Если путь уже существует — это должна быть папка, а не файл.
-    if (existsSync(resolved) && !statSync(resolved).isDirectory()) return false
-  } catch {
-    return false
-  }
-  return true
 }
 
 // ─── Installed plugins DB ─────────────────────────────────────────────────────
@@ -608,23 +544,6 @@ function allowedExtsForKind(kind: string): Set<string> {
   if (kind === 'beat') return new Set(AUDIO_FILE_EXTS)
   if (kind === 'preset') return new Set(['vstpreset', 'fxp', 'zip'])
   return new Set()
-}
-
-function isSafeExternalPaymentUrl(value: string | undefined): boolean {
-  if (!value) return false
-  try {
-    const url = new URL(value)
-    return url.protocol === 'https:' && (url.hostname === 't.me' || url.hostname === 'telegram.me')
-  } catch {
-    return false
-  }
-}
-
-function slugify(value: string, fallback = 'plugin'): string {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/(^-|-$)/g, '') || fallback
 }
 
 // ─── Download helper ──────────────────────────────────────────────────────────
@@ -2362,19 +2281,12 @@ process.on('unhandledRejection', (reason) => {
 // В dev-режиме (process.defaultApp === true, запуск через `electron .`) нужно явно
 // передать путь к электрону и скрипту — иначе ОС будет пытаться открывать ссылки
 // самим electron.exe без аргументов.
-const DEEP_LINK_PROTOCOL = 'plughub'
-
 if (process.defaultApp) {
   if (process.argv.length >= 2) {
     app.setAsDefaultProtocolClient(DEEP_LINK_PROTOCOL, process.execPath, [resolve(process.argv[1])])
   }
 } else {
   app.setAsDefaultProtocolClient(DEEP_LINK_PROTOCOL)
-}
-
-/** Первый аргумент вида `plughub://...` среди argv (Windows/Linux). */
-function extractDeepLink(argv: string[]): string | null {
-  return argv.find((a) => a.toLowerCase().startsWith(`${DEEP_LINK_PROTOCOL}://`)) ?? null
 }
 
 function dispatchDeepLink(raw: string | null): void {
