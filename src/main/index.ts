@@ -48,7 +48,6 @@ import {
   DEEP_LINK_PROTOCOL,
   extractDeepLink,
   isHttpUrl,
-  isLegacyGlobalVst3Path,
   isSafeExternalPaymentUrl,
   isValidVst3Path,
   objectKeyFromPublicUrl,
@@ -74,6 +73,18 @@ import {
   withInstallLock,
   type ContentSource
 } from './install-policy'
+import {
+  communityPluginFromRow,
+  formatBytes,
+  homePreviewUrl,
+  homeTabForKind,
+  isMissingTagsColumnError,
+  normalizeInstalled,
+  normalizeSettings,
+  pluginFromRow,
+  withTimeout,
+  type AppSettings
+} from './main-data-policy'
 import { downloadRateFor } from './download-safety'
 import { downloadFile } from './download-file'
 import { withVst3WriteError } from './vst3-write-error'
@@ -89,9 +100,7 @@ import { readFilePrefix } from './file-prefix'
 import { isAudioBuffer, wavDurationSec } from './audio-format'
 import {
   contentDownloadName,
-  descriptionFromRow,
-  safeDownloadName,
-  tagsFromRow
+  safeDownloadName
 } from './community-content'
 import { makeZipExtractionGuard } from './archive/zip-extraction-guard'
 import {
@@ -104,14 +113,6 @@ import {
 } from './archive/zip-validation'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
-
-interface AppSettings {
-  vst3Path: string
-  autoUpdate: boolean
-  checkUpdateOnStart: boolean
-  theme: string
-  language: 'ru' | 'en'
-}
 
 interface UploadAssetOptions {
   previewBuffer?: ArrayBuffer | Uint8Array | number[]
@@ -184,18 +185,14 @@ function defaultSettings(): AppSettings {
   }
 }
 
-function normalizeSettings(value: unknown): AppSettings {
-  const defaults = defaultSettings()
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return defaults
-  const saved = { ...(value as Partial<AppSettings>) }
-  if (isLegacyGlobalVst3Path(saved.vst3Path)) saved.vst3Path = defaults.vst3Path
-  return { ...defaults, ...saved }
-}
-
 let settingsFile: CachedJsonFile<AppSettings> | null = null
 
 function getSettingsFile(): CachedJsonFile<AppSettings> {
-  settingsFile ??= createCachedJsonFile(getSettingsPath(), defaultSettings, normalizeSettings)
+  settingsFile ??= createCachedJsonFile(
+    getSettingsPath(),
+    defaultSettings,
+    (value) => normalizeSettings(value, defaultSettings())
+  )
   return settingsFile
 }
 
@@ -208,13 +205,6 @@ function saveSettings(settings: AppSettings): Promise<void> {
 }
 
 // ─── Installed plugins DB ─────────────────────────────────────────────────────
-
-function normalizeInstalled(value: unknown): Record<string, string> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
-  return Object.fromEntries(
-    Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string')
-  )
-}
 
 let installedFile: CachedJsonFile<Record<string, string>> | null = null
 
@@ -229,27 +219,6 @@ function loadInstalled(): Promise<Record<string, string>> {
 
 async function markInstalled(pluginId: string, date: string): Promise<void> {
   await getInstalledFile().update((current) => ({ ...current, [pluginId]: date }))
-}
-
-// ─── Misc helpers ───────────────────────────────────────────────────────────
-
-function formatBytes(bytes: number): string {
-  if (!bytes || bytes < 1) return '—'
-  const units = ['B', 'KB', 'MB', 'GB']
-  let n = bytes
-  let i = 0
-  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++ }
-  return `${n.toFixed(n >= 10 || i === 0 ? 0 : 1)} ${units[i]}`
-}
-
-function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(message)), ms)
-    promise.then(
-      (value) => { clearTimeout(timer); resolve(value) },
-      (err) => { clearTimeout(timer); reject(err) }
-    )
-  })
 }
 
 const STORAGE_TIMEOUT_MSG = 'Хранилище не ответило за отведённое время.'
@@ -698,74 +667,6 @@ async function fetchCommunityContent(id: string): Promise<DbCommunityPlugin> {
   if (error) throw error
   if (!data) throw new Error('Контент не найден.')
   return data as DbCommunityPlugin
-}
-
-function pluginFromRow(row: DbPlugin, installed: Record<string, string>) {
-  return {
-    id: row.id,
-    name: row.name,
-    author: row.author,
-    version: row.version,
-    description: row.description,
-    category: row.category,
-    size: row.size ?? '—',
-    downloadUrl: row.download_url,
-    iconUrl: row.icon_url,
-    tags: row.tags ?? undefined,
-    installed: !!installed[row.id],
-    installDate: installed[row.id]
-  }
-}
-
-function communityPluginFromRow(
-  row: DbCommunityPlugin,
-  installed: Record<string, string>,
-  defaultCategory: string
-) {
-  return {
-    id: row.id,
-    name: row.name,
-    author: row.author ?? '—',
-    version: row.version ?? '',
-    description: descriptionFromRow(row),
-    category: row.category ?? defaultCategory,
-    size: row.size ?? '—',
-    downloadUrl: row.download_url,
-    iconUrl: row.icon_url ?? undefined,
-    tags: tagsFromRow(row),
-    uploaderId: row.uploader_id ?? undefined,
-    authorIsPremium: !!row.author_is_premium,
-    downloads: row.downloads ?? 0,
-    price: row.price ?? undefined,
-    paymentUrl: row.payment_url ?? undefined,
-    previewWetUrl: row.preview_wet_url ?? undefined,
-    previewDryUrl: row.preview_dry_url ?? undefined,
-    installed: !!installed[row.id],
-    installDate: installed[row.id]
-  }
-}
-
-function homeTabForKind(kind: string | null | undefined): string {
-  if (!kind || kind === 'plugin') return 'marketplace'
-  if (kind === 'template') return 'templates'
-  if (kind === 'loop') return 'loops'
-  if (kind === 'drumkit') return 'drumkits'
-  if (kind === 'beat') return 'beats'
-  if (kind === 'preset') return 'presets'
-  return 'flp'
-}
-
-function homePreviewUrl(row: DbCommunityPlugin): string | undefined {
-  if (row.kind === 'preset') return row.preview_wet_url ?? undefined
-  if ((row.kind === 'loop' || row.kind === 'beat') && /\.(wav|mp3|flac|ogg|m4a|aac)(?:\?|$)/i.test(row.download_url)) {
-    return row.download_url
-  }
-  return undefined
-}
-
-function isMissingTagsColumnError(error: unknown): boolean {
-  const msg = error instanceof Error ? error.message : String(error)
-  return msg.includes('tags') && (msg.includes('column') || msg.includes('schema cache'))
 }
 
 async function insertCommunityPlugin(row: Record<string, unknown>, tags: string[]) {
