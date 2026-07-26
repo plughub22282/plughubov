@@ -415,7 +415,7 @@ const api = {
   // Settings
   getSettings: (): Promise<AppSettings> => ipcRenderer.invoke('settings:get'),
   getDefaultVst3Path: (): Promise<string> => ipcRenderer.invoke('settings:getDefaultVst3Path'),
-  saveSettings: (s: AppSettings): Promise<{ ok: boolean }> =>
+  saveSettings: (s: AppSettings): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('settings:save', s),
 
   // Профиль вкусов для ленты «Для вас» (локальная история прослушиваний/скачиваний)

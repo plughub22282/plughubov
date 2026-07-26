@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback, useRef } from 'react'
 import type { AppSettings, Language } from '../types'
 import { useI18n } from '../i18n'
 import { applyTheme, THEMES } from '../utils/theme'
+import { persistSettings, type SettingsSaveStatus } from '../utils/settings-save'
 import { Toggle } from './Toggle'
 
 // ─── Section icons ─────────────────────────────────────────────────────────────
@@ -137,7 +138,8 @@ export default function Settings() {
   const { language, setLanguage, t } = useI18n()
   const [settings, setSettings]     = useState<AppSettings | null>(null)
   const [defaultVst3Path, setDefaultVst3Path] = useState('')
-  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle')
+  const [saveStatus, setSaveStatus] = useState<SettingsSaveStatus>('idle')
+  const [saveError, setSaveError]   = useState('')
   const settingsRef = useRef<AppSettings | null>(null)
   const timerRef    = useRef<ReturnType<typeof setTimeout> | null>(null)
   const idleRef     = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -165,14 +167,24 @@ export default function Settings() {
   const triggerSave = useCallback(() => {
     if (timerRef.current) clearTimeout(timerRef.current)
     timerRef.current = setTimeout(async () => {
-      if (!settingsRef.current) return
-      setSaveStatus('saving')
-      await window.api.saveSettings(settingsRef.current)
-      setSaveStatus('saved')
-      if (idleRef.current) clearTimeout(idleRef.current)
-      idleRef.current = setTimeout(() => setSaveStatus('idle'), 2000)
+      const currentSettings = settingsRef.current
+      if (!currentSettings) return
+      if (idleRef.current) {
+        clearTimeout(idleRef.current)
+        idleRef.current = null
+      }
+      const outcome = await persistSettings(
+        () => window.api.saveSettings(currentSettings),
+        setSaveStatus,
+        setSaveError,
+        t('common.saveFailed'),
+        () => { timerRef.current = null }
+      )
+      if (outcome.status === 'saved') {
+        idleRef.current = setTimeout(() => setSaveStatus('idle'), 2000)
+      }
     }, 700)
-  }, [])
+  }, [t])
 
   const update = useCallback(<K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
     setSettings((prev) => {
@@ -226,13 +238,15 @@ export default function Settings() {
                 <div className="w-3 h-3 border border-current border-t-transparent rounded-full animate-spin" />
                 {t('common.saving')}
               </span>
-            ) : (
+            ) : saveStatus === 'saved' ? (
               <span className="text-status-success flex items-center gap-1.5">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                   <polyline points="20 6 9 17 4 12" />
                 </svg>
                 {t('common.saved')}
               </span>
+            ) : (
+              <span className="text-status-error">{saveError || t('common.saveFailed')}</span>
             )}
           </div>
         </div>
