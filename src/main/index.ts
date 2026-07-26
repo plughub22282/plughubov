@@ -54,8 +54,10 @@ import {
   CONTENT_PAGE_SIZE,
   contentCursorFilter,
   contentPageFromRows,
-  parseContentCursor
+  parseContentCursor,
+  type ContentCursor
 } from './content-pagination'
+import { createKeyedAsyncCache } from './keyed-async-cache'
 import { makeZipExtractionGuard } from './archive/zip-extraction-guard'
 import {
   extFromPath,
@@ -99,6 +101,28 @@ const COMMUNITY_LIST_SELECT =
 const HOME_PLUGIN_SELECT = 'id,name,author,category,icon_url,tags,created_at'
 const HOME_COMMUNITY_SELECT =
   'id,name,author,category,download_url,icon_url,tags,uploader_id,downloads,kind,created_at,author_is_premium,preview_wet_url'
+const CONTENT_LIST_CACHE_TTL_MS = 30_000
+const contentListCache = createKeyedAsyncCache(CONTENT_LIST_CACHE_TTL_MS)
+
+function contentCursorCacheKey(cursor: ContentCursor | null): string {
+  if (!cursor) return 'first'
+  return `${cursor.authorIsPremium ?? ''}:${cursor.createdAt}:${cursor.id}`
+}
+
+function invalidateCatalogLists(): void {
+  contentListCache.invalidate('plugins:')
+  contentListCache.invalidate('home:')
+}
+
+function invalidateCommunityLists(): void {
+  contentListCache.invalidate('community:')
+  contentListCache.invalidate('assets:')
+  contentListCache.invalidate('home:')
+}
+
+function invalidateStudioLists(): void {
+  contentListCache.invalidate('studio:')
+}
 
 // ─── Paths ────────────────────────────────────────────────────────────────────
 
@@ -720,12 +744,13 @@ async function consumeAutoInstallSlot(): Promise<QuotaRow> {
 /** Записать успешную установку в облачную «Студию» премиум-юзера (best-effort). */
 async function logStudioInstall(target: InstallTarget): Promise<void> {
   try {
-    await supabase.rpc('log_plugin_install', {
+    const { error } = await supabase.rpc('log_plugin_install', {
       p_plugin_id: target.id,
       p_source: target.source,
       p_name: target.name,
       p_download_url: target.url
     })
+    if (!error) invalidateStudioLists()
   } catch { /* best-effort: лог студии не должен ломать установку */ }
 }
 
@@ -1295,18 +1320,21 @@ function registerAppIpc(): void {
 
     try {
       const cursor = parseContentCursor(cursorValue)
-      let query = supabase
-        .from('plugins')
-        .select(PLUGIN_LIST_SELECT)
-        .order('created_at', { ascending: false })
-        .order('id', { ascending: false })
-        .limit(CONTENT_PAGE_SIZE + 1)
-      if (cursor) query = query.or(contentCursorFilter(cursor))
-      const { data, error } = await query
-
-      if (error) throw error
-
-      const rows = (data ?? []) as DbPlugin[]
+      const rows = await contentListCache.get<DbPlugin[]>(
+        `plugins:${contentCursorCacheKey(cursor)}`,
+        async () => {
+          let query = supabase
+            .from('plugins')
+            .select(PLUGIN_LIST_SELECT)
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false })
+            .limit(CONTENT_PAGE_SIZE + 1)
+          if (cursor) query = query.or(contentCursorFilter(cursor))
+          const { data, error } = await query
+          if (error) throw error
+          return (data ?? []) as DbPlugin[]
+        }
+      )
       return contentPageFromRows(rows, (row) => pluginFromRow(row, installed))
     } catch (err) {
       console.error('[Supabase] plugins:list error:', err)
@@ -1320,26 +1348,32 @@ function registerAppIpc(): void {
     if (blocked) return []
 
     try {
-      const [officialResult, communityResult] = await Promise.all([
-        supabase
-          .from('plugins')
-          .select(HOME_PLUGIN_SELECT)
-          .order('created_at', { ascending: false })
-          .order('id', { ascending: false })
-          .limit(CONTENT_PAGE_SIZE),
-        supabase
-          .from('community_plugins')
-          .select(HOME_COMMUNITY_SELECT)
-          .in('kind', ['plugin', ...ASSET_KINDS])
-          .order('created_at', { ascending: false })
-          .order('id', { ascending: false })
-          .limit(CONTENT_PAGE_SIZE)
-      ])
-      if (officialResult.error) throw officialResult.error
-      if (communityResult.error) throw communityResult.error
-
-      const official = (officialResult.data ?? []) as DbPlugin[]
-      const community = (communityResult.data ?? []) as DbCommunityPlugin[]
+      const { official, community } = await contentListCache.get<{
+        official: DbPlugin[]
+        community: DbCommunityPlugin[]
+      }>('home:first', async () => {
+        const [officialResult, communityResult] = await Promise.all([
+          supabase
+            .from('plugins')
+            .select(HOME_PLUGIN_SELECT)
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false })
+            .limit(CONTENT_PAGE_SIZE),
+          supabase
+            .from('community_plugins')
+            .select(HOME_COMMUNITY_SELECT)
+            .in('kind', ['plugin', ...ASSET_KINDS])
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false })
+            .limit(CONTENT_PAGE_SIZE)
+        ])
+        if (officialResult.error) throw officialResult.error
+        if (communityResult.error) throw communityResult.error
+        return {
+          official: (officialResult.data ?? []) as DbPlugin[],
+          community: (communityResult.data ?? []) as DbCommunityPlugin[]
+        }
+      })
       return [
         ...official.map((row) => ({
           id: row.id,
@@ -1476,25 +1510,38 @@ function registerAppIpc(): void {
     if (blocked) return { ok: false as const, error: 'Недоверенный источник.' }
     const state = await getState()
     if (!state.premium) return { ok: false as const, error: 'Облачная студия доступна только с премиумом.' }
+    if (!state.user) return { ok: false as const, error: 'Не удалось определить пользователя студии.' }
     try {
       const cursor = parseContentCursor(cursorValue)
-      let query = supabase
-        .from('plugin_installs')
-        .select('id,plugin_id,source,name,created_at')
-        .order('created_at', { ascending: false })
-        .order('id', { ascending: false })
-        .limit(CONTENT_PAGE_SIZE + 1)
-      if (cursor) query = query.or(contentCursorFilter(cursor))
-      const { data, error } = await query
-      if (error) throw error
       const installed = loadInstalled()
-      const rows = ((data ?? []) as Array<{
-        id: number
+      type StudioRow = {
+        id: string
         plugin_id: string
         source: string
         name: string | null
         created_at: string
-      }>).map((row) => ({ ...row, id: String(row.id) }))
+      }
+      const rows = await contentListCache.get<StudioRow[]>(
+        `studio:${state.user.id}:${contentCursorCacheKey(cursor)}`,
+        async () => {
+          let query = supabase
+            .from('plugin_installs')
+            .select('id,plugin_id,source,name,created_at')
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false })
+            .limit(CONTENT_PAGE_SIZE + 1)
+          if (cursor) query = query.or(contentCursorFilter(cursor))
+          const { data, error } = await query
+          if (error) throw error
+          return ((data ?? []) as Array<{
+            id: number
+            plugin_id: string
+            source: string
+            name: string | null
+            created_at: string
+          }>).map((row) => ({ ...row, id: String(row.id) }))
+        }
+      )
       const page = contentPageFromRows(rows, (row) => ({
         id: row.plugin_id,
         name: row.name ?? row.plugin_id,
@@ -1632,6 +1679,7 @@ function registerAppIpc(): void {
         })
         if (insertError) throw insertError
 
+        invalidateCatalogLists()
         sendProgress('done')
         return { ok: true, id: pluginId }
       } catch (err: unknown) {
@@ -1711,19 +1759,22 @@ function registerAppIpc(): void {
     const installed = loadInstalled()
     try {
       const cursor = parseContentCursor(cursorValue)
-      let query = supabase
-        .from('community_plugins')
-        .select(COMMUNITY_LIST_SELECT)
-        .eq('kind', 'plugin')
-        .order('created_at', { ascending: false })
-        .order('id', { ascending: false })
-        .limit(CONTENT_PAGE_SIZE + 1)
-      if (cursor) query = query.or(contentCursorFilter(cursor))
-      const { data, error } = await query
-
-      if (error) throw error
-
-      const rows = (data ?? []) as DbCommunityPlugin[]
+      const rows = await contentListCache.get<DbCommunityPlugin[]>(
+        `community:${contentCursorCacheKey(cursor)}`,
+        async () => {
+          let query = supabase
+            .from('community_plugins')
+            .select(COMMUNITY_LIST_SELECT)
+            .eq('kind', 'plugin')
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false })
+            .limit(CONTENT_PAGE_SIZE + 1)
+          if (cursor) query = query.or(contentCursorFilter(cursor))
+          const { data, error } = await query
+          if (error) throw error
+          return (data ?? []) as DbCommunityPlugin[]
+        }
+      )
       return contentPageFromRows(rows, (row) => communityPluginFromRow(row, installed, 'Utility'))
     } catch (err) {
       console.error('[Supabase] community:list error:', err)
@@ -1816,6 +1867,7 @@ function registerAppIpc(): void {
           kind: 'plugin'
         }, tagResult.tags)
 
+        invalidateCommunityLists()
         sendProgress('done')
         return { ok: true }
       } catch (err: unknown) {
@@ -1873,6 +1925,7 @@ function registerAppIpc(): void {
             error: 'Сервер отклонил удаление (недостаточно прав). Обновите политики БД из supabase/schema.sql.'
           }
         }
+        invalidateCommunityLists()
 
         const keys = [row.download_url, row.icon_url]
           .map((u) => objectKeyFromPublicUrl(u, 'community-plugins'))
@@ -1902,24 +1955,27 @@ function registerAppIpc(): void {
     try {
       const premiumFirst = kind === 'beat'
       const cursor = parseContentCursor(cursorValue, premiumFirst)
-      // Bump (п.5): в ленте битов авторы с премиумом поднимаются наверх, затем по свежести.
-      const base = supabase.from('community_plugins').select(COMMUNITY_LIST_SELECT).eq('kind', kind)
-      let query = premiumFirst
-        ? base
-            .order('author_is_premium', { ascending: false })
-            .order('created_at', { ascending: false })
-            .order('id', { ascending: false })
-            .limit(CONTENT_PAGE_SIZE + 1)
-        : base
-            .order('created_at', { ascending: false })
-            .order('id', { ascending: false })
-            .limit(CONTENT_PAGE_SIZE + 1)
-      if (cursor) query = query.or(contentCursorFilter(cursor, premiumFirst))
-      const { data, error } = await query
-
-      if (error) throw error
-
-      const rows = (data ?? []) as DbCommunityPlugin[]
+      const rows = await contentListCache.get<DbCommunityPlugin[]>(
+        `assets:${kind}:${contentCursorCacheKey(cursor)}`,
+        async () => {
+          // Bump (п.5): в ленте битов авторы с премиумом поднимаются наверх, затем по свежести.
+          const base = supabase.from('community_plugins').select(COMMUNITY_LIST_SELECT).eq('kind', kind)
+          let query = premiumFirst
+            ? base
+                .order('author_is_premium', { ascending: false })
+                .order('created_at', { ascending: false })
+                .order('id', { ascending: false })
+                .limit(CONTENT_PAGE_SIZE + 1)
+            : base
+                .order('created_at', { ascending: false })
+                .order('id', { ascending: false })
+                .limit(CONTENT_PAGE_SIZE + 1)
+          if (cursor) query = query.or(contentCursorFilter(cursor, premiumFirst))
+          const { data, error } = await query
+          if (error) throw error
+          return (data ?? []) as DbCommunityPlugin[]
+        }
+      )
       return contentPageFromRows(
         rows,
         (row) => communityPluginFromRow(row, installed, 'Other'),
@@ -2108,6 +2164,7 @@ function registerAppIpc(): void {
           payment_url: kind === 'beat' ? meta.paymentUrl || null : null
         }, tagResult.tags)
 
+        invalidateCommunityLists()
         sendProgress('done')
         return { ok: true }
       } catch (err: unknown) {
