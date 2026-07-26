@@ -40,9 +40,7 @@ import {
 } from './antivirus'
 import {
   appendHashtagsToText,
-  extractHashtagsFromText,
-  normalizeHashtags,
-  stripTrailingHashtagLine
+  normalizeHashtags
 } from '../shared/hashtags'
 import { buildRendererCsp, STORAGE_PUBLIC_BASE_URL } from '../shared/renderer-security'
 import { toSafeError } from './errors'
@@ -60,6 +58,12 @@ import { createKeyedAsyncCache } from './keyed-async-cache'
 import { createCachedJsonFile, type CachedJsonFile } from './cached-json-file'
 import { readFilePrefix } from './file-prefix'
 import { isAudioBuffer, wavDurationSec } from './audio-format'
+import {
+  contentDownloadName,
+  descriptionFromRow,
+  safeDownloadName,
+  tagsFromRow
+} from './community-content'
 import { makeZipExtractionGuard } from './archive/zip-extraction-guard'
 import {
   extFromPath,
@@ -171,19 +175,6 @@ function isHttpUrl(value: string): boolean {
   } catch {
     return false
   }
-}
-
-const RESERVED_WINDOWS_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i
-
-function safeDownloadName(value: string, fallback: string): string {
-  const trimmed = (value || fallback)
-    .replace(/[\\/:*?"<>|]+/g, '_')
-    .trim()
-    .replace(/[. ]+$/, '') // Windows отбрасывает завершающие точки/пробелы при создании файла
-  if (!trimmed || trimmed === '.' || trimmed === '..' || RESERVED_WINDOWS_NAMES.test(trimmed)) {
-    return fallback
-  }
-  return trimmed
 }
 
 /** Обратное преобразование publicUrl → ключ объекта относительно namespace (для удаления). */
@@ -902,33 +893,6 @@ async function fetchCommunityContent(id: string): Promise<DbCommunityPlugin> {
   if (error) throw error
   if (!data) throw new Error('Контент не найден.')
   return data as DbCommunityPlugin
-}
-
-function extFromUrl(value: string): string {
-  try {
-    const pathname = new URL(value).pathname
-    const ext = pathname.split('/').pop()?.split('.').pop()?.toLowerCase()
-    return ext && ext.length <= 8 ? ext : 'bin'
-  } catch {
-    return 'bin'
-  }
-}
-
-function contentDownloadName(row: DbCommunityPlugin): string {
-  const ext = extFromUrl(row.download_url)
-  const base = safeDownloadName(row.name || row.id, `${row.id}`)
-  return base.toLowerCase().endsWith(`.${ext}`) ? base : `${base}.${ext}`
-}
-
-function tagsFromRow(row: DbCommunityPlugin): string[] {
-  if (Array.isArray(row.tags) && row.tags.length > 0) {
-    return row.tags.map((tag) => tag.replace(/^#/, '')).filter(Boolean)
-  }
-  return extractHashtagsFromText(row.description)
-}
-
-function descriptionFromRow(row: DbCommunityPlugin): string {
-  return stripTrailingHashtagLine(row.description ?? '')
 }
 
 function pluginFromRow(row: DbPlugin, installed: Record<string, string>) {
