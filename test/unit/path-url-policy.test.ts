@@ -55,7 +55,7 @@ describe('политика URL', () => {
     expect(isSafeExternalPaymentUrl('javascript:alert(1)')).toBe(false)
     expect(isSafeExternalPaymentUrl('%')).toBe(false)
     expect(isSafeExternalPaymentUrl(undefined)).toBe(false)
-    expect(isSafeExternalPaymentUrl('https://user:password@t.me/author')).toBe(true)
+    expect(isSafeExternalPaymentUrl('https://user:password@t.me/author')).toBe(false)
   })
 })
 
@@ -116,8 +116,11 @@ describe('нормализация внешних аргументов', () => {
     expect(slugify('My Plugin 2')).toBe('my-plugin-2')
     expect(slugify(' Плагин ', 'asset')).toBe('asset')
     expect(slugify('', 'asset')).toBe('asset')
-    expect(slugify('CON')).toBe('con')
-    expect(() => slugify(undefined as unknown as string)).toThrow()
+    expect(slugify('CON', 'asset')).toBe('asset')
+    expect(slugify('prn', 'asset')).toBe('asset')
+    expect(slugify('COM9', 'asset')).toBe('asset')
+    expect(slugify('LPT1', 'asset')).toBe('asset')
+    expect(slugify(undefined, 'asset')).toBe('asset')
   })
 
   it('извлекает только первый deep-link нужного протокола', () => {

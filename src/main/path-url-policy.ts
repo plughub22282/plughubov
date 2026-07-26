@@ -109,17 +109,23 @@ export function isSafeExternalPaymentUrl(value: string | undefined): boolean {
   if (!value) return false
   try {
     const url = new URL(value)
-    return url.protocol === 'https:' && (url.hostname === 't.me' || url.hostname === 'telegram.me')
+    return url.protocol === 'https:' &&
+      !url.username &&
+      !url.password &&
+      (url.hostname === 't.me' || url.hostname === 'telegram.me')
   } catch {
     return false
   }
 }
 
-export function slugify(value: string, fallback = 'plugin'): string {
-  return value
+export function slugify(value: unknown, fallback = 'plugin'): string {
+  if (typeof value !== 'string') return fallback
+  const slug = value
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/(^-|-$)/g, '') || fallback
+    .replace(/(^-|-$)/g, '')
+  if (!slug || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(slug)) return fallback
+  return slug
 }
 
 /** Первый аргумент вида `plughub://...` среди argv (Windows/Linux). */
