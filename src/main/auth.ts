@@ -5,6 +5,7 @@ import { supabase, type UserRole } from './supabase'
 import { registerDeviceBestEffort } from './referral'
 import { rejectUntrustedSender } from './ipc-security'
 import { toSafeError } from './errors'
+import { createAsyncTtlCache } from './async-ttl-cache'
 
 /**
  * Авторизация целиком живёт в main-процессе. Renderer общается с ней только через IPC
@@ -277,9 +278,26 @@ function focusMainWindow(): void {
 
 // ─── Публичные операции ─────────────────────────────────────────────────────────
 
+const AUTH_STATE_CACHE_TTL_MS = 3_000
+const authStateCache = createAsyncTtlCache(
+  async () => {
+    const { data } = await supabase.auth.getSession()
+    return buildState(data.session)
+  },
+  {
+    ttlMs: AUTH_STATE_CACHE_TTL_MS,
+    // Премиум из БД не кешируется дольше premium_until даже в пределах короткого TTL.
+    // Любое локально известное понижение прав дополнительно вызывает invalidate().
+    expiresAt: (state) => state.premiumUntil ? new Date(state.premiumUntil).getTime() : undefined
+  }
+)
+
+export function invalidateAuthStateCache(): void {
+  authStateCache.invalidate()
+}
+
 export async function getState(): Promise<AuthState> {
-  const { data } = await supabase.auth.getSession()
-  return buildState(data.session)
+  return authStateCache.get()
 }
 
 /**
@@ -288,8 +306,9 @@ export async function getState(): Promise<AuthState> {
  * прямо в БД через RPC redeem_referral_rewards (см. referral.ts).
  */
 export async function refreshAndBroadcast(): Promise<AuthState> {
+  invalidateAuthStateCache()
   const { data } = await supabase.auth.getSession()
-  const state = await buildState(data.session)
+  const state = await authStateCache.get(() => buildState(data.session))
   broadcast(state)
   return state
 }
@@ -311,7 +330,8 @@ async function redeemPremium(code: string): Promise<AuthResult> {
 
     switch (String(data)) {
       case 'ok': {
-        const state = await buildState(sess.session)
+        invalidateAuthStateCache()
+        const state = await authStateCache.get(() => buildState(sess.session))
         broadcast(state)
         return { ok: true, state }
       }
@@ -345,7 +365,8 @@ async function completeOnboarding(daw: string | null, genre: string | null): Pro
     const { error } = await supabase.from('profiles').update(patch).eq('id', sess.session.user.id)
     if (error) return { ok: false, error: humanizeError(error, 'Не удалось сохранить онбординг.') }
 
-    const state = await buildState(sess.session)
+    invalidateAuthStateCache()
+    const state = await authStateCache.get(() => buildState(sess.session))
     broadcast(state)
     return { ok: true, state }
   } catch (e) {
@@ -483,7 +504,8 @@ async function signInWithDiscord(): Promise<AuthResult> {
     const { data: exchanged, error: exErr } = await supabase.auth.exchangeCodeForSession(code)
     if (exErr) return { ok: false, error: humanizeError(exErr, 'Не удалось завершить вход.') }
     focusMainWindow()
-    return { ok: true, state: await buildState(exchanged.session) }
+    invalidateAuthStateCache()
+    return { ok: true, state: await authStateCache.get(() => buildState(exchanged.session)) }
   } catch (e) {
     const msg = (e as Error).message
     if (msg === 'cancelled') return { ok: false } // отмена пользователем — без сообщения об ошибке
@@ -506,6 +528,8 @@ function cancelDiscord(): AuthResult {
 }
 
 async function signOut(): Promise<AuthResult> {
+  // Пониженные права должны вступить в силу до завершения сетевого signOut.
+  invalidateAuthStateCache()
   const { error } = await supabase.auth.signOut()
   if (error) return { ok: false, error: humanizeError(error, 'Не удалось выйти.') }
   return { ok: true, state: SIGNED_OUT }
@@ -576,8 +600,9 @@ export function registerAuthIpc(): void {
 
   // Любое изменение сессии (вход, выход, авто-обновление токена) → транслируем в окна.
   supabase.auth.onAuthStateChange((_event, session) => {
+    invalidateAuthStateCache()
     const seq = ++authEventSeq
-    buildState(session).then((state) => {
+    authStateCache.get(() => buildState(session)).then((state) => {
       // Рассылаем только результат самого последнего по времени события — если пока
       // мы ждали (например, SELECT в profiles), пришло и уже долетело более новое
       // событие, наш ответ устарел и должен быть отброшен, а не разослан поверх.

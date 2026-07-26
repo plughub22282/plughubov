@@ -2,6 +2,7 @@ import { ipcMain } from 'electron'
 import { supabase } from './supabase'
 import { rejectUntrustedSender } from './ipc-security'
 import { toSafeError } from './errors'
+import { invalidateAuthStateCache } from './auth'
 
 /**
  * Streak: подряд идущие дни входа. На 3, 7, и 28-й день входа доступна награда.
@@ -91,6 +92,7 @@ export async function claimReward(choice: string): Promise<ClaimRewardResult> {
       throw error
     }
     const row = rpcRow<{ streak_count: number }>(data)
+    invalidateAuthStateCache()
     return { ok: true, streakCount: row?.streak_count ?? 0 }
   } catch (e) {
     return {
