@@ -2,6 +2,12 @@
   "name": "plughub",
   "version": "1.0.0",
   "description": "PlugHub — Cross-platform VST3 Plugin Marketplace",
+  "license": "MIT",
+  "author": "plughub22282",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/plughub22282/plughubov.git"
+  },
   "main": "out/main/index.js",
   "engines": {
     "node": "^22.13.0 || >=24"
@@ -68,7 +74,8 @@
     },
     "files": [
       "out/**/*",
-      "package.json"
+      "package.json",
+      "LICENSE"
     ],
     "win": {
       "target": [

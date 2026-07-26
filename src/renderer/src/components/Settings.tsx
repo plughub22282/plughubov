@@ -4,6 +4,7 @@ import { useI18n } from '../i18n'
 import { applyTheme, THEMES } from '../utils/theme'
 import { persistSettings, type SettingsSaveStatus } from '../utils/settings-save'
 import { Toggle } from './Toggle'
+import { license, version } from '../../../../package.json'
 
 // ─── Section icons ─────────────────────────────────────────────────────────────
 
@@ -343,10 +344,10 @@ export default function Settings() {
         {/* About */}
         <Section icon={<IconInfo />} title={t('settings.about')}>
           <Row label={t('settings.version')}>
-            <span className="text-sm text-txt-secondary font-mono">1.0.0</span>
+            <span className="text-sm text-txt-secondary font-mono">{version}</span>
           </Row>
           <Row label={t('settings.license')}>
-            <span className="text-sm text-txt-secondary">MIT</span>
+            <span className="text-sm text-txt-secondary">{license}</span>
           </Row>
         </Section>
 
