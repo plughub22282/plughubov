@@ -66,6 +66,14 @@ import {
   isRarMagic,
   isVstPresetMagic
 } from './upload-format-policy'
+import {
+  assertUploadSizeLimit,
+  contentCursorCacheKey,
+  isScanExemptSource,
+  parsePriceToCents,
+  withInstallLock,
+  type ContentSource
+} from './install-policy'
 import { downloadRateFor } from './download-safety'
 import { downloadFile } from './download-file'
 import { withVst3WriteError } from './vst3-write-error'
@@ -73,8 +81,7 @@ import {
   CONTENT_PAGE_SIZE,
   contentCursorFilter,
   contentPageFromRows,
-  parseContentCursor,
-  type ContentCursor
+  parseContentCursor
 } from './content-pagination'
 import { createKeyedAsyncCache } from './keyed-async-cache'
 import { createCachedJsonFile, type CachedJsonFile } from './cached-json-file'
@@ -119,8 +126,6 @@ interface UploadAssetOptions {
 
 type UploadStep = 'validate' | 'upload' | 'icon' | 'publish' | 'done' | 'error'
 
-type ContentSource = 'catalog' | 'community'
-
 const ASSET_KINDS = ['flp', 'template', 'loop', 'drumkit', 'beat', 'preset'] as const
 const PLUGIN_LIST_SELECT =
   'id,name,author,version,description,category,size,download_url,icon_url,tags,created_at'
@@ -131,11 +136,6 @@ const HOME_COMMUNITY_SELECT =
   'id,name,author,category,download_url,icon_url,tags,uploader_id,downloads,kind,created_at,author_is_premium,preview_wet_url'
 const CONTENT_LIST_CACHE_TTL_MS = 30_000
 const contentListCache = createKeyedAsyncCache(CONTENT_LIST_CACHE_TTL_MS)
-
-function contentCursorCacheKey(cursor: ContentCursor | null): string {
-  if (!cursor) return 'first'
-  return `${cursor.authorIsPremium ?? ''}:${cursor.createdAt}:${cursor.id}`
-}
 
 function invalidateCatalogLists(): void {
   contentListCache.invalidate('plugins:')
@@ -262,18 +262,6 @@ const STORAGE_PRESIGN_TIMEOUT_MS = 15_000
 // Файл может быть до 1 ГБ (см. MAX_COMMUNITY_UPLOAD_BYTES) на не самом быстром канале —
 // таймаут выше, чем на сам presign-запрос (тот — лёгкий JSON, не передача байтов).
 const STORAGE_UPLOAD_TIMEOUT_MS = 20 * 60_000
-// Клиентская защита от того, что один аплоад займёт непропорционально много места/
-// трафика — значение легко поднять, если понадобится. Проверяется только для сетевых
-// загрузок (catalog/community/assets), не для локального plugins:upload — тому 1 ГБ
-// не имеет значения, он никуда по сети не отправляется.
-const MAX_COMMUNITY_UPLOAD_BYTES = 1 * 1024 * 1024 * 1024
-
-function assertUploadSizeLimit(size: number): void {
-  if (size > MAX_COMMUNITY_UPLOAD_BYTES) {
-    throw new Error(`Файл слишком большой для загрузки (лимит ${formatBytes(MAX_COMMUNITY_UPLOAD_BYTES)}).`)
-  }
-}
-
 type StorageNamespace = 'catalog' | 'community'
 
 interface PresignedUpload {
@@ -536,19 +524,6 @@ const AUTO_INSTALL_DAILY_FREE = 5
 const BEAT_PRICE_MIN_CENTS = 200   // $2
 const BEAT_PRICE_MAX_CENTS = 1500  // $15
 
-/**
- * Разобрать свободную цену бита («20$», «$5», «7.5») в центы. null — не распознано.
- * Диапазон $2–$15 проверяется отдельно (только для free-авторов).
- */
-function parsePriceToCents(price: string | undefined | null): number | null {
-  if (!price) return null
-  const m = String(price).replace(',', '.').match(/(\d+(?:\.\d{1,2})?)/)
-  if (!m) return null
-  const value = Number(m[1])
-  if (!isFinite(value) || value <= 0) return null
-  return Math.round(value * 100)
-}
-
 interface QuotaRow { allowed: boolean; used_after: number; resets_at: string }
 
 /**
@@ -613,27 +588,6 @@ async function assertScannedFileUnchanged(filePath: string, hash: string | undef
   if (!hash) return
   const unchanged = await verifyFileUnchangedSinceScan(filePath, hash)
   if (!unchanged) throw new Error('Файл изменился после проверки безопасности — установка отменена.')
-}
-
-/**
- * Security: scan exemption is based only on the trusted DB source, never renderer UI state.
- */
-function isScanExemptSource(source: ContentSource): boolean {
-  return source === 'catalog'
-}
-
-// Active operations are keyed by operation and id so different IPC calls never share a result shape.
-const activeInstallLocks = new Map<string, Promise<unknown>>()
-
-type InstallLockOperation = 'install' | 'archive' | 'asset'
-
-function withInstallLock<T>(operation: InstallLockOperation, pluginId: string, run: () => Promise<T>): Promise<T> {
-  const lockKey = operation + ':' + pluginId
-  const existing = activeInstallLocks.get(lockKey) as Promise<T> | undefined
-  if (existing) return existing
-  const promise = run().finally(() => { activeInstallLocks.delete(lockKey) })
-  activeInstallLocks.set(lockKey, promise)
-  return promise
 }
 
 /**
@@ -1432,7 +1386,7 @@ function registerAppIpc(): void {
           VALIDATE_UPLOAD_TIMEOUT_MS,
           VALIDATE_TIMEOUT_MSG
         )
-        assertUploadSizeLimit(archiveSize)
+        assertUploadSizeLimit(archiveSize, formatBytes)
 
         sendProgress('upload')
         const archivePresign = await withTimeout(
@@ -1618,7 +1572,7 @@ function registerAppIpc(): void {
           VALIDATE_UPLOAD_TIMEOUT_MS,
           VALIDATE_TIMEOUT_MSG
         )
-        assertUploadSizeLimit(archiveSize)
+        assertUploadSizeLimit(archiveSize, formatBytes)
 
         sendProgress('upload')
         // Таймаут — чтобы зависший запрос к хранилищу не держал upload-хендлер вечно
@@ -1822,7 +1776,7 @@ function registerAppIpc(): void {
           VALIDATE_UPLOAD_TIMEOUT_MS,
           VALIDATE_TIMEOUT_MSG
         )
-        assertUploadSizeLimit(fileSize)
+        assertUploadSizeLimit(fileSize, formatBytes)
         const ext = extFromPath(filePath)
         const tagResult = normalizeHashtags(meta.tags)
         if (!tagResult.ok) {
