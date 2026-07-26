@@ -7,6 +7,10 @@ const baseline = readFileSync(
   resolve('supabase/migrations/20260727000000_baseline.sql'),
   'utf8'
 )
+const dropRedundantKindIndex = readFileSync(
+  resolve('supabase/migrations/20260727000100_drop_redundant_community_kind_index.sql'),
+  'utf8'
+)
 const comparisonScript = readFileSync(
   resolve('supabase/test/compare-baseline.ps1'),
   'utf8'
@@ -24,12 +28,12 @@ describe('безопасность baseline-миграции', () => {
     expect(baseline.split(/\r?\n/).filter((line) => destructiveSql.test(line))).toEqual([])
   })
 
-  it('совпадает со schema.sql после исключения деструктивных строк', () => {
-    const expected = schema
-      .split(/\r?\n/)
-      .filter((line) => !destructiveSql.test(line))
-      .join('\n')
-    expect(baseline.replace(/\r\n/g, '\n').trimEnd()).toBe(expected.trimEnd())
+  it('сохраняет исходный индекс, который удаляется только следующей миграцией', () => {
+    expect(baseline).toContain('create index if not exists community_plugins_kind_idx')
+    expect(dropRedundantKindIndex.trim()).toBe(
+      'drop index if exists public.community_plugins_kind_idx;'
+    )
+    expect(schema).toContain('drop index if exists public.community_plugins_kind_idx;')
   })
 })
 

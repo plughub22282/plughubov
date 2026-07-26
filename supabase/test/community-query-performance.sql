@@ -82,6 +82,107 @@ from public.community_plugins
 where uploader_id = md5('community-query-user-50')::uuid
 limit 51;
 
+\echo 'D: контрольный индекс только по kind'
+create index if not exists community_plugins_kind_idx
+  on public.community_plugins (kind);
+analyze public.community_plugins;
+
+\echo 'D С ИНДЕКСОМ: лента'
+explain (analyze, buffers)
+select id, name, created_at
+from public.community_plugins
+where kind = 'loop'
+order by created_at desc, id desc
+limit 51;
+
+\echo 'D С ИНДЕКСОМ: count по kind'
+explain (analyze, buffers)
+select count(*)
+from public.community_plugins
+where kind = 'loop';
+
+\echo 'D С ИНДЕКСОМ: стоимость вставки 5000 строк'
+begin;
+explain (analyze, buffers)
+insert into public.community_plugins (
+  name,
+  author,
+  version,
+  description,
+  category,
+  size,
+  download_url,
+  uploader_id,
+  kind,
+  created_at,
+  author_is_premium
+)
+select
+  'Проверка вставки ' || value,
+  'Автор',
+  '1.0.0',
+  'Синтетическая строка.',
+  'Other',
+  '1 MB',
+  'https://example.test/insert/' || value,
+  md5('community-query-user-' || (value % 250))::uuid,
+  'loop',
+  now(),
+  false
+from generate_series(50001, 55000) as value;
+rollback;
+
+select pg_size_pretty(pg_relation_size('public.community_plugins_kind_idx'))
+  as community_plugins_kind_idx_size;
+
+drop index if exists public.community_plugins_kind_idx;
+analyze public.community_plugins;
+
+\echo 'D БЕЗ ИНДЕКСА: лента'
+explain (analyze, buffers)
+select id, name, created_at
+from public.community_plugins
+where kind = 'loop'
+order by created_at desc, id desc
+limit 51;
+
+\echo 'D БЕЗ ИНДЕКСА: count по kind'
+explain (analyze, buffers)
+select count(*)
+from public.community_plugins
+where kind = 'loop';
+
+\echo 'D БЕЗ ИНДЕКСА: стоимость вставки 5000 строк'
+begin;
+explain (analyze, buffers)
+insert into public.community_plugins (
+  name,
+  author,
+  version,
+  description,
+  category,
+  size,
+  download_url,
+  uploader_id,
+  kind,
+  created_at,
+  author_is_premium
+)
+select
+  'Проверка вставки ' || value,
+  'Автор',
+  '1.0.0',
+  'Синтетическая строка.',
+  'Other',
+  '1 MB',
+  'https://example.test/insert/' || value,
+  md5('community-query-user-' || (value % 250))::uuid,
+  'loop',
+  now(),
+  false
+from generate_series(55001, 60000) as value;
+rollback;
+
 create index community_plugins_feed_page_idx
   on public.community_plugins (kind, created_at desc, id desc);
 create index community_plugins_uploader_kind_created_idx

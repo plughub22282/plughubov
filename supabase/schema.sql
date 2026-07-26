@@ -621,9 +621,8 @@ alter table public.community_plugins
 alter table public.community_plugins
   add column if not exists preview_dry_url text;
 
--- Индекс для быстрой выборки по типу контента (вкладки FLP / шаблоны / лупы / биты).
-create index if not exists community_plugins_kind_idx
-  on public.community_plugins (kind);
+-- Отдельный индекс (kind) избыточен: ленты обслуживает индекс с тем же ведущим столбцом.
+drop index if exists public.community_plugins_kind_idx;
 
 -- Ленты используют стабильную курсорную сортировку по свежести и id.
 create index if not exists community_plugins_feed_page_idx
