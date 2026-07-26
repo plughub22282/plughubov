@@ -50,6 +50,12 @@ import { toSafeError } from './errors'
 import { downloadRateFor } from './download-safety'
 import { downloadFile } from './download-file'
 import { withVst3WriteError } from './vst3-write-error'
+import {
+  CONTENT_PAGE_SIZE,
+  contentCursorFilter,
+  contentPageFromRows,
+  parseContentCursor
+} from './content-pagination'
 import { makeZipExtractionGuard } from './archive/zip-extraction-guard'
 import {
   extFromPath,
@@ -84,6 +90,15 @@ interface UploadAssetOptions {
 type UploadStep = 'validate' | 'upload' | 'icon' | 'publish' | 'done' | 'error'
 
 type ContentSource = 'catalog' | 'community'
+
+const ASSET_KINDS = ['flp', 'template', 'loop', 'drumkit', 'beat', 'preset'] as const
+const PLUGIN_LIST_SELECT =
+  'id,name,author,version,description,category,size,download_url,icon_url,tags,created_at'
+const COMMUNITY_LIST_SELECT =
+  'id,name,author,version,description,category,size,download_url,icon_url,tags,uploader_id,downloads,kind,price,payment_url,created_at,author_is_premium,preview_wet_url,preview_dry_url'
+const HOME_PLUGIN_SELECT = 'id,name,author,category,icon_url,tags,created_at'
+const HOME_COMMUNITY_SELECT =
+  'id,name,author,category,download_url,icon_url,tags,uploader_id,downloads,kind,created_at,author_is_premium,preview_wet_url'
 
 // ─── Paths ────────────────────────────────────────────────────────────────────
 
@@ -912,6 +927,69 @@ function descriptionFromRow(row: DbCommunityPlugin): string {
   return stripTrailingHashtagLine(row.description ?? '')
 }
 
+function pluginFromRow(row: DbPlugin, installed: Record<string, string>) {
+  return {
+    id: row.id,
+    name: row.name,
+    author: row.author,
+    version: row.version,
+    description: row.description,
+    category: row.category,
+    size: row.size ?? '—',
+    downloadUrl: row.download_url,
+    iconUrl: row.icon_url,
+    tags: row.tags ?? undefined,
+    installed: !!installed[row.id],
+    installDate: installed[row.id]
+  }
+}
+
+function communityPluginFromRow(
+  row: DbCommunityPlugin,
+  installed: Record<string, string>,
+  defaultCategory: string
+) {
+  return {
+    id: row.id,
+    name: row.name,
+    author: row.author ?? '—',
+    version: row.version ?? '',
+    description: descriptionFromRow(row),
+    category: row.category ?? defaultCategory,
+    size: row.size ?? '—',
+    downloadUrl: row.download_url,
+    iconUrl: row.icon_url ?? undefined,
+    tags: tagsFromRow(row),
+    uploaderId: row.uploader_id ?? undefined,
+    authorIsPremium: !!row.author_is_premium,
+    downloads: row.downloads ?? 0,
+    price: row.price ?? undefined,
+    paymentUrl: row.payment_url ?? undefined,
+    previewWetUrl: row.preview_wet_url ?? undefined,
+    previewDryUrl: row.preview_dry_url ?? undefined,
+    installed: !!installed[row.id],
+    installDate: installed[row.id]
+  }
+}
+
+function homeTabForKind(kind: string | null | undefined): string {
+  if (!kind || kind === 'plugin') return 'marketplace'
+  if (kind === 'template') return 'templates'
+  if (kind === 'loop') return 'loops'
+  if (kind === 'drumkit') return 'drumkits'
+  if (kind === 'beat') return 'beats'
+  if (kind === 'preset') return 'presets'
+  return 'flp'
+}
+
+function homePreviewUrl(row: DbCommunityPlugin): string | undefined {
+  if (row.kind === 'preset') return row.preview_wet_url ?? undefined
+  if ((row.kind === 'loop' || row.kind === 'beat') && /\.(wav|mp3|flac|ogg|m4a|aac)(?:\?|$)/i.test(row.download_url)) {
+    return row.download_url
+  }
+  return undefined
+}
+
 function isMissingTagsColumnError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error)
   return msg.includes('tags') && (msg.includes('column') || msg.includes('schema cache'))
@@ -1209,37 +1287,88 @@ function registerAppIpc(): void {
   })
 
   // ─── IPC: marketplace ────────────────────────────────────────────────────
-  ipcMain.handle('plugins:list', async (event) => {
+  ipcMain.handle('plugins:list', async (event, cursorValue?: unknown) => {
     const blocked = rejectUntrustedSender(event, currentWin)
-    if (blocked) return []
+    if (blocked) return { items: [], nextCursor: null }
 
     const installed = loadInstalled()
 
     try {
-      const { data, error } = await supabase
+      const cursor = parseContentCursor(cursorValue)
+      let query = supabase
         .from('plugins')
-        .select('*')
-        .order('name', { ascending: true })
+        .select(PLUGIN_LIST_SELECT)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .limit(CONTENT_PAGE_SIZE + 1)
+      if (cursor) query = query.or(contentCursorFilter(cursor))
+      const { data, error } = await query
 
       if (error) throw error
 
       const rows = (data ?? []) as DbPlugin[]
-      return rows.map((p) => ({
-        id: p.id,
-        name: p.name,
-        author: p.author,
-        version: p.version,
-        description: p.description,
-        category: p.category,
-        size: p.size ?? '—',
-        downloadUrl: p.download_url,
-        iconUrl: p.icon_url,
-        installed: !!installed[p.id],
-        installDate: installed[p.id]
-      }))
+      return contentPageFromRows(rows, (row) => pluginFromRow(row, installed))
     } catch (err) {
       console.error('[Supabase] plugins:list error:', err)
       throw new Error('Каталог временно недоступен.', { cause: err })
+    }
+  })
+
+  // Компактный индекс для «Главной»: два запроса вместо отдельных списков семи вкладок.
+  ipcMain.handle('home:list', async (event) => {
+    const blocked = rejectUntrustedSender(event, currentWin)
+    if (blocked) return []
+
+    try {
+      const [officialResult, communityResult] = await Promise.all([
+        supabase
+          .from('plugins')
+          .select(HOME_PLUGIN_SELECT)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .limit(CONTENT_PAGE_SIZE),
+        supabase
+          .from('community_plugins')
+          .select(HOME_COMMUNITY_SELECT)
+          .in('kind', ['plugin', ...ASSET_KINDS])
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .limit(CONTENT_PAGE_SIZE)
+      ])
+      if (officialResult.error) throw officialResult.error
+      if (communityResult.error) throw communityResult.error
+
+      const official = (officialResult.data ?? []) as DbPlugin[]
+      const community = (communityResult.data ?? []) as DbCommunityPlugin[]
+      return [
+        ...official.map((row) => ({
+          id: row.id,
+          tab: 'catalog',
+          name: row.name,
+          author: row.author,
+          category: row.category,
+          iconUrl: row.icon_url ?? undefined,
+          tags: row.tags ?? undefined
+        })),
+        ...community.map((row) => ({
+          id: row.id,
+          tab: homeTabForKind(row.kind),
+          name: row.name,
+          author: row.author ?? '—',
+          category: row.category ?? 'Other',
+          iconUrl: row.icon_url ?? undefined,
+          downloads: row.downloads ?? 0,
+          uploaderId: row.uploader_id ?? undefined,
+          authorIsPremium: !!row.author_is_premium,
+          previewUrl: homePreviewUrl(row),
+          tags: Array.isArray(row.tags)
+            ? row.tags.map((tag) => tag.replace(/^#/, '')).filter(Boolean)
+            : []
+        }))
+      ]
+    } catch (err) {
+      console.error('[Supabase] home:list error:', err)
+      return []
     }
   })
 
@@ -1342,25 +1471,37 @@ function registerAppIpc(): void {
 
   // ─── IPC: облачная студия (только премиум) ───────────────────────────────
   // Список установленных плагинов текущего юзера (RLS отдаёт только премиуму).
-  ipcMain.handle('studio:list', async (event) => {
+  ipcMain.handle('studio:list', async (event, cursorValue?: unknown) => {
     const blocked = rejectUntrustedSender(event, currentWin)
     if (blocked) return { ok: false as const, error: 'Недоверенный источник.' }
     const state = await getState()
     if (!state.premium) return { ok: false as const, error: 'Облачная студия доступна только с премиумом.' }
     try {
-      const { data, error } = await supabase
+      const cursor = parseContentCursor(cursorValue)
+      let query = supabase
         .from('plugin_installs')
-        .select('plugin_id, source, name, install_order')
-        .order('install_order', { ascending: true })
+        .select('id,plugin_id,source,name,created_at')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .limit(CONTENT_PAGE_SIZE + 1)
+      if (cursor) query = query.or(contentCursorFilter(cursor))
+      const { data, error } = await query
       if (error) throw error
       const installed = loadInstalled()
-      const items = ((data ?? []) as Array<{ plugin_id: string; source: string; name: string | null }>).map((r) => ({
-        id: r.plugin_id,
-        name: r.name ?? r.plugin_id,
-        source: r.source,
-        installed: !!installed[r.plugin_id]
+      const rows = ((data ?? []) as Array<{
+        id: number
+        plugin_id: string
+        source: string
+        name: string | null
+        created_at: string
+      }>).map((row) => ({ ...row, id: String(row.id) }))
+      const page = contentPageFromRows(rows, (row) => ({
+        id: row.plugin_id,
+        name: row.name ?? row.plugin_id,
+        source: row.source,
+        installed: !!installed[row.plugin_id]
       }))
-      return { ok: true as const, items }
+      return { ok: true as const, ...page }
     } catch (err: unknown) {
       return { ok: false as const, error: toSafeError(err, 'Не удалось загрузить студию.', '[ipc] studio:list error') }
     }
@@ -1563,41 +1704,30 @@ function registerAppIpc(): void {
 
   // ─── IPC: community marketplace (пользовательские плагины) ────────────────
   // Список: читают все.
-  ipcMain.handle('community:list', async (event) => {
+  ipcMain.handle('community:list', async (event, cursorValue?: unknown) => {
     const blocked = rejectUntrustedSender(event, currentWin)
-    if (blocked) return []
+    if (blocked) return { items: [], nextCursor: null }
 
     const installed = loadInstalled()
     try {
-      const { data, error } = await supabase
+      const cursor = parseContentCursor(cursorValue)
+      let query = supabase
         .from('community_plugins')
-        .select('*')
-        .or('kind.is.null,kind.eq.plugin')
+        .select(COMMUNITY_LIST_SELECT)
+        .eq('kind', 'plugin')
         .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .limit(CONTENT_PAGE_SIZE + 1)
+      if (cursor) query = query.or(contentCursorFilter(cursor))
+      const { data, error } = await query
 
       if (error) throw error
 
-      const rows = ((data ?? []) as DbCommunityPlugin[]).filter((p) => (p.kind ?? 'plugin') === 'plugin')
-      return rows.map((p) => ({
-        id: p.id,
-        name: p.name,
-        author: p.author ?? '—',
-        version: p.version ?? '',
-        description: descriptionFromRow(p),
-        category: p.category ?? 'Utility',
-        size: p.size ?? '—',
-        downloadUrl: p.download_url,
-        iconUrl: p.icon_url ?? undefined,
-        tags: tagsFromRow(p),
-        uploaderId: p.uploader_id ?? undefined,
-        authorIsPremium: !!p.author_is_premium,
-        downloads: p.downloads ?? 0,
-        installed: !!installed[p.id],
-        installDate: installed[p.id]
-      }))
+      const rows = (data ?? []) as DbCommunityPlugin[]
+      return contentPageFromRows(rows, (row) => communityPluginFromRow(row, installed, 'Utility'))
     } catch (err) {
       console.error('[Supabase] community:list error:', err)
-      return []
+      return { items: [], nextCursor: null }
     }
   })
 
@@ -1763,49 +1893,41 @@ function registerAppIpc(): void {
   // здесь — это загрузка файла в папку Downloads/PlugHub и показ его в проводнике
   // (в отличие от плагинов, которые распаковываются в папку VST3).
 
-  const ASSET_KINDS = ['flp', 'template', 'loop', 'drumkit', 'beat', 'preset'] as const
-
   // Список ассетов выбранного типа.
-  ipcMain.handle('assets:list', async (event, kind: string) => {
+  ipcMain.handle('assets:list', async (event, kind: string, cursorValue?: unknown) => {
     const blocked = rejectUntrustedSender(event, currentWin)
-    if (blocked) return []
+    if (blocked) return { items: [], nextCursor: null }
 
     const installed = loadInstalled()
     try {
+      const premiumFirst = kind === 'beat'
+      const cursor = parseContentCursor(cursorValue, premiumFirst)
       // Bump (п.5): в ленте битов авторы с премиумом поднимаются наверх, затем по свежести.
-      const base = supabase.from('community_plugins').select('*').eq('kind', kind)
-      const query = kind === 'beat'
-        ? base.order('author_is_premium', { ascending: false }).order('created_at', { ascending: false })
-        : base.order('created_at', { ascending: false })
+      const base = supabase.from('community_plugins').select(COMMUNITY_LIST_SELECT).eq('kind', kind)
+      let query = premiumFirst
+        ? base
+            .order('author_is_premium', { ascending: false })
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false })
+            .limit(CONTENT_PAGE_SIZE + 1)
+        : base
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false })
+            .limit(CONTENT_PAGE_SIZE + 1)
+      if (cursor) query = query.or(contentCursorFilter(cursor, premiumFirst))
       const { data, error } = await query
 
       if (error) throw error
 
       const rows = (data ?? []) as DbCommunityPlugin[]
-      return rows.map((p) => ({
-        id: p.id,
-        name: p.name,
-        author: p.author ?? '—',
-        version: p.version ?? '',
-        description: descriptionFromRow(p),
-        category: p.category ?? 'Other',
-        size: p.size ?? '—',
-        downloadUrl: p.download_url,
-        iconUrl: p.icon_url ?? undefined,
-        tags: tagsFromRow(p),
-        uploaderId: p.uploader_id ?? undefined,
-        authorIsPremium: !!p.author_is_premium,
-        downloads: p.downloads ?? 0,
-        price: p.price ?? undefined,
-        paymentUrl: p.payment_url ?? undefined,
-        previewWetUrl: p.preview_wet_url ?? undefined,
-        previewDryUrl: p.preview_dry_url ?? undefined,
-        installed: !!installed[p.id],
-        installDate: installed[p.id]
-      }))
+      return contentPageFromRows(
+        rows,
+        (row) => communityPluginFromRow(row, installed, 'Other'),
+        premiumFirst
+      )
     } catch (err) {
       console.error('[Supabase] assets:list error:', err)
-      return []
+      return { items: [], nextCursor: null }
     }
   })
 

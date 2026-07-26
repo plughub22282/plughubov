@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react'
-import type { AssetKind, CommunityPlugin, InstallProgress, Plugin } from '../types'
+import type { AssetKind, CommunityPlugin, ContentCursor, InstallProgress, Plugin } from '../types'
 import { useI18n } from '../i18n'
 import { useSearch } from '../hooks/useSearch'
 import { useTaste } from '../hooks/useTaste'
@@ -1029,6 +1029,8 @@ export default function AssetMarket({ kind }: { kind: AssetKind }) {
 
   const [assets, setAssets]           = useState<CommunityPlugin[]>([])
   const [loadState, setLoadState]     = useState<LoadState>('loading')
+  const [nextCursor, setNextCursor]   = useState<ContentCursor | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
   const { query: search, setQuery: setSearch } = useSearch()
   const [category, setCategory]       = useState(ALL_CATEGORY)
   const [progressMap, setProgressMap] = useState<Record<string, InstallProgress>>({})
@@ -1062,17 +1064,21 @@ export default function AssetMarket({ kind }: { kind: AssetKind }) {
     }
   }, [kind, record])
 
-  const fetchAssets = useCallback(async () => {
+  const fetchAssets = useCallback(async (cursor?: ContentCursor, append = false) => {
     const requestId = ++fetchIdRef.current
-    setLoadState('loading')
+    if (append) setLoadingMore(true)
+    else setLoadState('loading')
     try {
-      const list = await window.api.listAssets(kind)
+      const page = await window.api.listAssets(kind, cursor)
       if (fetchIdRef.current !== requestId) return
-      setAssets(list)
+      setAssets((prev) => append ? [...prev, ...page.items] : page.items)
+      setNextCursor(page.nextCursor)
       setLoadState('ok')
     } catch {
       if (fetchIdRef.current !== requestId) return
-      setLoadState('error')
+      if (!append) setLoadState('error')
+    } finally {
+      if (append) setLoadingMore(false)
     }
   }, [kind])
 
@@ -1196,7 +1202,7 @@ export default function AssetMarket({ kind }: { kind: AssetKind }) {
     setAdding(false)
     if (ok > 0) {
       notify(ok === 1 ? 'Файл добавлен!' : `Добавлено файлов: ${ok}`, 'success')
-      fetchAssets()
+      void fetchAssets()
     }
   }, [
     acceptExts,
@@ -1263,7 +1269,7 @@ export default function AssetMarket({ kind }: { kind: AssetKind }) {
 
           <div className="ml-auto flex items-center gap-2">
             <button
-              onClick={fetchAssets}
+              onClick={() => void fetchAssets()}
               disabled={loadState === 'loading'}
               title={t('common.refresh')}
               className="p-1.5 rounded-lg text-txt-muted hover:text-txt-secondary no-drag disabled:opacity-30"
@@ -1372,7 +1378,7 @@ export default function AssetMarket({ kind }: { kind: AssetKind }) {
             icon={<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>}
             title={t('asset.loadError')}
             sub={t('catalog.connectionHint')}
-            action={<button onClick={fetchAssets} className="btn-ghost text-xs py-1.5 px-3">{t('common.retry')}</button>}
+            action={<button onClick={() => void fetchAssets()} className="btn-ghost text-xs py-1.5 px-3">{t('common.retry')}</button>}
           />
 
         ) : filtered.length === 0 ? (
@@ -1380,36 +1386,65 @@ export default function AssetMarket({ kind }: { kind: AssetKind }) {
             icon={config.fileIcon}
             title={search ? t('catalog.notFound', { query: search }) : config.empty.title}
             sub={search ? undefined : requiresFullForm ? config.empty.sub : `${config.empty.sub} · ${t('common.orDragFilesHere')}`}
-            action={search
-              ? <button onClick={() => setSearch('')} className="text-xs text-accent hover:text-accent-hover no-drag">{t('common.clearSearch')}</button>
-              : <button onClick={openUpload} className="btn-primary text-xs py-1.5 px-3">{config.upload.cta}</button>
-            }
+            action={(
+              <div className="flex items-center gap-3">
+                {search ? (
+                  <button onClick={() => setSearch('')} className="text-xs text-accent hover:text-accent-hover no-drag">
+                    {t('common.clearSearch')}
+                  </button>
+                ) : (
+                  <button onClick={openUpload} className="btn-primary text-xs py-1.5 px-3">{config.upload.cta}</button>
+                )}
+                {nextCursor && (
+                  <button
+                    onClick={() => void fetchAssets(nextCursor, true)}
+                    disabled={loadingMore}
+                    className="btn-ghost text-xs py-1.5 px-3 disabled:opacity-50"
+                  >
+                    {loadingMore ? t('common.loading') : t('common.loadMore')}
+                  </button>
+                )}
+              </div>
+            )}
           />
 
         ) : (
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-4 animate-fade-in">
-            {filtered.map((asset) => (
-              <PluginCard
-                key={asset.id}
-                plugin={asset}
-                progress={progressMap[asset.id] ?? null}
-                pending={pendingIds.has(asset.id)}
-                onInstall={handleDownload}
-                onDelete={isOwner || asset.uploaderId === userId ? handleDelete : undefined}
-                labels={config.labels}
-                previewUrl={
-                  (kind === 'loop' || kind === 'beat') && previewableAudio(asset.downloadUrl)
-                    ? asset.downloadUrl
-                    : undefined
-                }
-                previewLimitSec={kind === 'beat' ? BEAT_PREVIEW_SECONDS : undefined}
-                previewWetUrl={kind === 'preset' ? asset.previewWetUrl : undefined}
-                previewDryUrl={kind === 'preset' ? asset.previewDryUrl : undefined}
-                price={config.isPaid ? asset.price : undefined}
-                onBuy={config.isPaid ? handleBuy : undefined}
-                fallbackIcon={config.fileIcon}
-              />
-            ))}
+          <div className="space-y-4">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-4 animate-fade-in">
+              {filtered.map((asset) => (
+                <PluginCard
+                  key={asset.id}
+                  plugin={asset}
+                  progress={progressMap[asset.id] ?? null}
+                  pending={pendingIds.has(asset.id)}
+                  onInstall={handleDownload}
+                  onDelete={isOwner || asset.uploaderId === userId ? handleDelete : undefined}
+                  labels={config.labels}
+                  previewUrl={
+                    (kind === 'loop' || kind === 'beat') && previewableAudio(asset.downloadUrl)
+                      ? asset.downloadUrl
+                      : undefined
+                  }
+                  previewLimitSec={kind === 'beat' ? BEAT_PREVIEW_SECONDS : undefined}
+                  previewWetUrl={kind === 'preset' ? asset.previewWetUrl : undefined}
+                  previewDryUrl={kind === 'preset' ? asset.previewDryUrl : undefined}
+                  price={config.isPaid ? asset.price : undefined}
+                  onBuy={config.isPaid ? handleBuy : undefined}
+                  fallbackIcon={config.fileIcon}
+                />
+              ))}
+            </div>
+            {nextCursor && (
+              <div className="flex justify-center">
+                <button
+                  onClick={() => void fetchAssets(nextCursor, true)}
+                  disabled={loadingMore}
+                  className="btn-ghost text-xs py-2 px-4 disabled:opacity-50"
+                >
+                  {loadingMore ? t('common.loading') : t('common.loadMore')}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1419,7 +1454,7 @@ export default function AssetMarket({ kind }: { kind: AssetKind }) {
           config={config}
           premium={isPremium}
           onClose={() => setShowUpload(false)}
-          onUploaded={fetchAssets}
+          onUploaded={() => void fetchAssets()}
           notify={notify}
         />
       )}

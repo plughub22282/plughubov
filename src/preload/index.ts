@@ -45,6 +45,31 @@ export interface Plugin {
   authorIsPremium?: boolean
 }
 
+export interface ContentCursor {
+  createdAt: string
+  id: string
+  authorIsPremium?: boolean
+}
+
+export interface ContentPage<T> {
+  items: T[]
+  nextCursor: ContentCursor | null
+}
+
+export interface HomeLibraryItem {
+  id: string
+  tab: 'catalog' | 'marketplace' | 'flp' | 'templates' | 'loops' | 'drumkits' | 'beats' | 'presets'
+  name: string
+  author: string
+  category: string
+  iconUrl?: string
+  downloads?: number
+  uploaderId?: string
+  authorIsPremium?: boolean
+  previewUrl?: string
+  tags?: string[]
+}
+
 /** Результат автоустановки. При исчерпании суточного лимита — limitReached/allowArchive. */
 export interface InstallResult {
   ok: boolean
@@ -78,6 +103,7 @@ export interface StudioItem {
 export interface StudioListResult {
   ok: boolean
   items?: StudioItem[]
+  nextCursor?: ContentCursor | null
   error?: string
 }
 
@@ -426,7 +452,9 @@ const api = {
   },
 
   // Каталог (официальные плагины)
-  listPlugins: (): Promise<Plugin[]> => ipcRenderer.invoke('plugins:list'),
+  listPlugins: (cursor?: ContentCursor): Promise<ContentPage<Plugin>> =>
+    ipcRenderer.invoke('plugins:list', cursor),
+  listHomeLibrary: (): Promise<HomeLibraryItem[]> => ipcRenderer.invoke('home:list'),
   // sourceTab — вкладка, инициировавшая установку ('catalog'/'marketplace' пропускают
   // проверку безопасности, см. src/main/antivirus.ts).
   installPlugin: (pluginId: string, sourceTab?: string): Promise<InstallResult> =>
@@ -440,7 +468,7 @@ const api = {
 
   // Облачная студия (только премиум)
   studio: {
-    list: (): Promise<StudioListResult> => ipcRenderer.invoke('studio:list'),
+    list: (cursor?: ContentCursor): Promise<StudioListResult> => ipcRenderer.invoke('studio:list', cursor),
     restore: (): Promise<StudioRestoreResult> => ipcRenderer.invoke('studio:restore'),
     restoreCancel: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('studio:restoreCancel')
   },
@@ -463,7 +491,8 @@ const api = {
     ipcRenderer.invoke('catalog:upload', meta, filePath, iconPath, uploadId),
 
   // Пользовательский маркетплейс (community)
-  listCommunityPlugins: (): Promise<CommunityPlugin[]> => ipcRenderer.invoke('community:list'),
+  listCommunityPlugins: (cursor?: ContentCursor): Promise<ContentPage<CommunityPlugin>> =>
+    ipcRenderer.invoke('community:list', cursor),
   uploadCommunityPlugin: (
     meta: UploadMeta,
     filePath: string,
@@ -477,8 +506,8 @@ const api = {
     ipcRenderer.invoke('community:delete', id),
 
   // Ассеты: FLP-проекты, тимплейты, лупы (та же таблица, дискриминатор kind)
-  listAssets: (kind: string): Promise<CommunityPlugin[]> =>
-    ipcRenderer.invoke('assets:list', kind),
+  listAssets: (kind: string, cursor?: ContentCursor): Promise<ContentPage<CommunityPlugin>> =>
+    ipcRenderer.invoke('assets:list', kind, cursor),
   uploadAsset: (
     kind: string,
     meta: UploadMeta,

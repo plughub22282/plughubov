@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react'
-import type { Plugin, InstallProgress, AutoInstallStatus } from '../types'
+import type { Plugin, InstallProgress, AutoInstallStatus, ContentCursor } from '../types'
 import { useI18n } from '../i18n'
 import { useSearch } from '../hooks/useSearch'
 import { useTaste } from '../hooks/useTaste'
@@ -19,6 +19,8 @@ export default function Catalog() {
   const { t } = useI18n()
   const [plugins, setPlugins]       = useState<Plugin[]>([])
   const [loadState, setLoadState]   = useState<LoadState>('loading')
+  const [nextCursor, setNextCursor] = useState<ContentCursor | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
   const { query: search, setQuery: setSearch } = useSearch()
   const [category, setCategory]     = useState(ALL_CATEGORY)
   const [progressMap, setProgressMap] = useState<Record<string, InstallProgress>>({})
@@ -32,14 +34,18 @@ export default function Catalog() {
 
   const allCategories = [ALL_CATEGORY, ...Array.from(new Set(plugins.map((p) => p.category))).sort()]
 
-  const fetchPlugins = useCallback(async () => {
-    setLoadState('loading')
+  const fetchPlugins = useCallback(async (cursor?: ContentCursor, append = false) => {
+    if (append) setLoadingMore(true)
+    else setLoadState('loading')
     try {
-      const list = await window.api.listPlugins()
-      setPlugins(list)
+      const page = await window.api.listPlugins(cursor)
+      setPlugins((prev) => append ? [...prev, ...page.items] : page.items)
+      setNextCursor(page.nextCursor)
       setLoadState('ok')
     } catch {
-      setLoadState('error')
+      if (!append) setLoadState('error')
+    } finally {
+      if (append) setLoadingMore(false)
     }
   }, [])
 
@@ -177,7 +183,7 @@ export default function Catalog() {
               <span className="text-2xs text-txt-muted">{t('common.pluginsCount', { count: filtered.length })}</span>
             )}
             <button
-              onClick={fetchPlugins}
+              onClick={() => void fetchPlugins()}
               disabled={loadState === 'loading'}
               title={t('common.refresh')}
               className="p-1.5 rounded-lg text-txt-muted hover:text-txt-secondary no-drag disabled:opacity-30"
@@ -230,33 +236,60 @@ export default function Catalog() {
             icon={<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>}
             title={t('catalog.loadError')}
             sub={t('catalog.connectionHint')}
-            action={<button onClick={fetchPlugins} className="btn-ghost text-xs py-1.5 px-3">{t('common.retry')}</button>}
+            action={<button onClick={() => void fetchPlugins()} className="btn-ghost text-xs py-1.5 px-3">{t('common.retry')}</button>}
           />
 
         ) : filtered.length === 0 ? (
           <Empty
             icon={<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></svg>}
             title={search ? t('catalog.notFound', { query: search }) : t('catalog.empty')}
-            action={search
-              ? <button onClick={() => setSearch('')} className="text-xs text-accent hover:text-accent-hover no-drag">{t('common.clearSearch')}</button>
-              : undefined
-            }
+            action={(search || nextCursor) ? (
+              <div className="flex items-center gap-3">
+                {search && (
+                  <button onClick={() => setSearch('')} className="text-xs text-accent hover:text-accent-hover no-drag">
+                    {t('common.clearSearch')}
+                  </button>
+                )}
+                {nextCursor && (
+                  <button
+                    onClick={() => void fetchPlugins(nextCursor, true)}
+                    disabled={loadingMore}
+                    className="btn-ghost text-xs py-1.5 px-3 disabled:opacity-50"
+                  >
+                    {loadingMore ? t('common.loading') : t('common.loadMore')}
+                  </button>
+                )}
+              </div>
+            ) : undefined}
           />
 
         ) : (
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-4 animate-fade-in">
-            {filtered.map((plugin) => (
-              <PluginCard
-                key={plugin.id}
-                plugin={plugin}
-                progress={progressMap[plugin.id] ?? null}
-                pending={pendingIds.has(plugin.id)}
-                onInstall={handleInstall}
-                showArchive={archiveIds.has(plugin.id)}
-                onArchive={handleArchive}
-                onOpenDetails={setDetailsPlugin}
-              />
-            ))}
+          <div className="space-y-4">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-4 animate-fade-in">
+              {filtered.map((plugin) => (
+                <PluginCard
+                  key={plugin.id}
+                  plugin={plugin}
+                  progress={progressMap[plugin.id] ?? null}
+                  pending={pendingIds.has(plugin.id)}
+                  onInstall={handleInstall}
+                  showArchive={archiveIds.has(plugin.id)}
+                  onArchive={handleArchive}
+                  onOpenDetails={setDetailsPlugin}
+                />
+              ))}
+            </div>
+            {nextCursor && (
+              <div className="flex justify-center">
+                <button
+                  onClick={() => void fetchPlugins(nextCursor, true)}
+                  disabled={loadingMore}
+                  className="btn-ghost text-xs py-2 px-4 disabled:opacity-50"
+                >
+                  {loadingMore ? t('common.loading') : t('common.loadMore')}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

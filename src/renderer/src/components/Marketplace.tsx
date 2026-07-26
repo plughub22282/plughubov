@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react'
-import type { CommunityPlugin, InstallProgress, Plugin } from '../types'
+import type { CommunityPlugin, ContentCursor, InstallProgress, Plugin } from '../types'
 import { useI18n } from '../i18n'
 import { useSearch } from '../hooks/useSearch'
 import { useTaste } from '../hooks/useTaste'
@@ -226,6 +226,8 @@ export default function Marketplace() {
   const { t } = useI18n()
   const [plugins, setPlugins]       = useState<CommunityPlugin[]>([])
   const [loadState, setLoadState]   = useState<LoadState>('loading')
+  const [nextCursor, setNextCursor] = useState<ContentCursor | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
   const { query: search, setQuery: setSearch } = useSearch()
   const [category, setCategory]     = useState(ALL_CATEGORY)
   const [progressMap, setProgressMap] = useState<Record<string, InstallProgress>>({})
@@ -255,14 +257,18 @@ export default function Marketplace() {
     }
   }, [record])
 
-  const fetchPlugins = useCallback(async () => {
-    setLoadState('loading')
+  const fetchPlugins = useCallback(async (cursor?: ContentCursor, append = false) => {
+    if (append) setLoadingMore(true)
+    else setLoadState('loading')
     try {
-      const list = await window.api.listCommunityPlugins()
-      setPlugins(list)
+      const page = await window.api.listCommunityPlugins(cursor)
+      setPlugins((prev) => append ? [...prev, ...page.items] : page.items)
+      setNextCursor(page.nextCursor)
       setLoadState('ok')
     } catch {
-      setLoadState('error')
+      if (!append) setLoadState('error')
+    } finally {
+      if (append) setLoadingMore(false)
     }
   }, [])
 
@@ -372,7 +378,7 @@ export default function Marketplace() {
 
           <div className="ml-auto flex items-center gap-2">
             <button
-              onClick={fetchPlugins}
+              onClick={() => void fetchPlugins()}
               disabled={loadState === 'loading'}
               title={t('common.refresh')}
               className="p-1.5 rounded-lg text-txt-muted hover:text-txt-secondary no-drag disabled:opacity-30"
@@ -431,7 +437,7 @@ export default function Marketplace() {
             icon={<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>}
             title={t('marketplace.loadError')}
             sub={t('catalog.connectionHint')}
-            action={<button onClick={fetchPlugins} className="btn-ghost text-xs py-1.5 px-3">{t('common.retry')}</button>}
+            action={<button onClick={() => void fetchPlugins()} className="btn-ghost text-xs py-1.5 px-3">{t('common.retry')}</button>}
           />
 
         ) : filtered.length === 0 ? (
@@ -439,25 +445,56 @@ export default function Marketplace() {
             icon={<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M16 16h.01M8 16h.01M3 3h2l2 12h10l2-9H6" /></svg>}
             title={search ? t('catalog.notFound', { query: search }) : t('marketplace.empty')}
             sub={search ? undefined : t('marketplace.emptyHint')}
-            action={search
-              ? <button onClick={() => setSearch('')} className="text-xs text-accent hover:text-accent-hover no-drag">{t('common.clearSearch')}</button>
-              : <button onClick={() => setShowUpload(true)} className="btn-primary text-xs py-1.5 px-3">{t('marketplace.uploadPlugin')}</button>
-            }
+            action={(
+              <div className="flex items-center gap-3">
+                {search ? (
+                  <button onClick={() => setSearch('')} className="text-xs text-accent hover:text-accent-hover no-drag">
+                    {t('common.clearSearch')}
+                  </button>
+                ) : (
+                  <button onClick={() => setShowUpload(true)} className="btn-primary text-xs py-1.5 px-3">
+                    {t('marketplace.uploadPlugin')}
+                  </button>
+                )}
+                {nextCursor && (
+                  <button
+                    onClick={() => void fetchPlugins(nextCursor, true)}
+                    disabled={loadingMore}
+                    className="btn-ghost text-xs py-1.5 px-3 disabled:opacity-50"
+                  >
+                    {loadingMore ? t('common.loading') : t('common.loadMore')}
+                  </button>
+                )}
+              </div>
+            )}
           />
 
         ) : (
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-4 animate-fade-in">
-            {filtered.map((plugin) => (
-              <PluginCard
-                key={plugin.id}
-                plugin={plugin}
-                progress={progressMap[plugin.id] ?? null}
-                pending={pendingIds.has(plugin.id)}
-                onInstall={handleInstall}
-                onDelete={isOwner ? handleDelete : undefined}
-                onOpenDetails={setDetailsPlugin}
-              />
-            ))}
+          <div className="space-y-4">
+            <div className="grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-4 animate-fade-in">
+              {filtered.map((plugin) => (
+                <PluginCard
+                  key={plugin.id}
+                  plugin={plugin}
+                  progress={progressMap[plugin.id] ?? null}
+                  pending={pendingIds.has(plugin.id)}
+                  onInstall={handleInstall}
+                  onDelete={isOwner ? handleDelete : undefined}
+                  onOpenDetails={setDetailsPlugin}
+                />
+              ))}
+            </div>
+            {nextCursor && (
+              <div className="flex justify-center">
+                <button
+                  onClick={() => void fetchPlugins(nextCursor, true)}
+                  disabled={loadingMore}
+                  className="btn-ghost text-xs py-2 px-4 disabled:opacity-50"
+                >
+                  {loadingMore ? t('common.loading') : t('common.loadMore')}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -476,7 +513,7 @@ export default function Marketplace() {
       {showUpload && (
         <UploadModal
           onClose={() => setShowUpload(false)}
-          onUploaded={fetchPlugins}
+          onUploaded={() => void fetchPlugins()}
           notify={notify}
         />
       )}

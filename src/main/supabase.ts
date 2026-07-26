@@ -37,6 +37,8 @@ export interface DbPlugin {
   size?: string
   download_url: string
   icon_url?: string
+  tags?: string[] | null
+  created_at: string
 }
 
 export interface DbProfile {
@@ -62,7 +64,7 @@ export interface DbCommunityPlugin {
   tags?: string[] | null
   uploader_id?: string | null
   downloads?: number
-  created_at?: string
+  created_at: string
   /** Тип контента: 'plugin' (по умолчанию) | 'flp' | 'template' | 'loop' | 'drumkit' | 'beat'. */
   kind?: string | null
   /** Цена платного контента (битов), напр. «20$». */

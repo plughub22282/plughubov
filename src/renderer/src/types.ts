@@ -15,6 +15,31 @@ export interface Plugin {
   authorIsPremium?: boolean
 }
 
+export interface ContentCursor {
+  createdAt: string
+  id: string
+  authorIsPremium?: boolean
+}
+
+export interface ContentPage<T> {
+  items: T[]
+  nextCursor: ContentCursor | null
+}
+
+export interface HomeLibraryItem {
+  id: string
+  tab: Tab
+  name: string
+  author: string
+  category: string
+  iconUrl?: string
+  downloads?: number
+  uploaderId?: string
+  authorIsPremium?: boolean
+  previewUrl?: string
+  tags?: string[]
+}
+
 /** Результат автоустановки. При исчерпании суточного лимита — limitReached/allowArchive. */
 export interface InstallResult {
   ok: boolean
@@ -48,6 +73,7 @@ export interface StudioItem {
 export interface StudioListResult {
   ok: boolean
   items?: StudioItem[]
+  nextCursor?: ContentCursor | null
   error?: string
 }
 

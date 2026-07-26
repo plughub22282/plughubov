@@ -1,11 +1,32 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '../i18n'
 import { useTaste } from '../hooks/useTaste'
-import type { AuthUser, AiChatMessage, AiRecommendationItem, Plugin, InstallProgress } from '../types'
+import type {
+  AuthUser,
+  AiChatMessage,
+  AiRecommendationItem,
+  ContentCursor,
+  ContentPage,
+  Plugin,
+  InstallProgress
+} from '../types'
 import { PluginCard, SkeletonCard } from './pluginCommon'
 
 interface VladonChatUser extends AuthUser {
   isPremium?: boolean
+}
+
+async function loadAllPages<T>(
+  loadPage: (cursor?: ContentCursor) => Promise<ContentPage<T>>
+): Promise<T[]> {
+  const items: T[] = []
+  let cursor: ContentCursor | null = null
+  do {
+    const page = await loadPage(cursor ?? undefined)
+    items.push(...page.items)
+    cursor = page.nextCursor
+  } while (cursor)
+  return items
 }
 
 function IconSend(): React.ReactElement {
@@ -167,7 +188,10 @@ export default function VladonChat({
 
   // Загрузка каталога + подписка на прогресс установки (для карточек подбора).
   useEffect(() => {
-    Promise.all([window.api.listPlugins(), window.api.listCommunityPlugins()]).then(([plugins, community]) => {
+    Promise.all([
+      loadAllPages(window.api.listPlugins),
+      loadAllPages(window.api.listCommunityPlugins)
+    ]).then(([plugins, community]) => {
       const map = new Map<string, Plugin>()
       plugins.forEach((p) => map.set(p.id, p))
       community.forEach((p) => map.set(p.id, p))

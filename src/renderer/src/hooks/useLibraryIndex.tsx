@@ -1,66 +1,8 @@
 import React, { createContext, useCallback, useContext, useRef, useState } from 'react'
-import type { AssetKind, CommunityPlugin, Plugin, Tab } from '../types'
+import type { HomeLibraryItem } from '../types'
 
 /** Единая карточка контента для дашборда «Главная» и глобального поиска. */
-export interface LibraryItem {
-  id: string
-  tab: Tab
-  name: string
-  author: string
-  category: string
-  iconUrl?: string
-  downloads?: number
-  uploaderId?: string
-  authorIsPremium?: boolean
-  /** Если задан — элемент можно проиграть в глобальном мини-плеере ("В тренде"). */
-  previewUrl?: string
-  tags?: string[]
-}
-
-const AUDIO_EXT_RE = /\.(wav|mp3|flac|ogg|m4a|aac)$/i
-
-// Соответствие AssetKind → вкладка приложения (см. types.ts Tab и App.tsx рендер вкладок).
-const ASSET_KIND_TABS: Record<Exclude<AssetKind, 'plugin'>, Tab> = {
-  flp: 'flp',
-  template: 'templates',
-  loop: 'loops',
-  drumkit: 'drumkits',
-  beat: 'beats',
-  preset: 'presets'
-}
-
-function fromPlugin(p: Plugin, tab: Tab): LibraryItem {
-  return {
-    id: p.id,
-    tab,
-    name: p.name,
-    author: p.author,
-    category: p.category,
-    iconUrl: p.iconUrl,
-    authorIsPremium: p.authorIsPremium,
-    tags: p.tags
-  }
-}
-
-/** Превью для трендов: лупы/биты хранят готовый аудиофайл прямо в download_url,
- * пресеты — отдельный «с эффектами» клип. Остальные типы (FLP/тимплейты/драм-киты)
- * не проигрываются напрямую — previewUrl остаётся не задан. */
-function previewUrlFor(p: CommunityPlugin, kind: AssetKind): string | undefined {
-  if (kind === 'preset') return p.previewWetUrl
-  if ((kind === 'loop' || kind === 'beat') && AUDIO_EXT_RE.test(p.downloadUrl.split('?')[0])) {
-    return p.downloadUrl
-  }
-  return undefined
-}
-
-function fromCommunity(p: CommunityPlugin, tab: Tab, kind: AssetKind): LibraryItem {
-  return {
-    ...fromPlugin(p, tab),
-    downloads: p.downloads,
-    uploaderId: p.uploaderId,
-    previewUrl: previewUrlFor(p, kind)
-  }
-}
+export type LibraryItem = HomeLibraryItem
 
 interface LibraryCtx {
   items: LibraryItem[]
@@ -89,19 +31,7 @@ export function LibraryProvider({ children }: { children: React.ReactNode }) {
     fetchingRef.current = true
     setLoading(true)
     try {
-      const kinds = Object.keys(ASSET_KIND_TABS) as (keyof typeof ASSET_KIND_TABS)[]
-      const [plugins, community, ...assetLists] = await Promise.all([
-        window.api.listPlugins(),
-        window.api.listCommunityPlugins(),
-        ...kinds.map((k) => window.api.listAssets(k))
-      ])
-      const next: LibraryItem[] = [
-        ...plugins.map((p) => fromPlugin(p, 'catalog')),
-        ...community.map((p) => fromCommunity(p, 'marketplace', 'plugin')),
-        ...assetLists.flatMap((list, i) =>
-          list.map((p) => fromCommunity(p, ASSET_KIND_TABS[kinds[i]], kinds[i]))
-        )
-      ]
+      const next = await window.api.listHomeLibrary()
       setItems(next)
       setLoaded(true)
     } catch {

@@ -720,12 +720,15 @@ declare global {
         record: (input: import('./types').TasteRecordInput) => Promise<{ ok: boolean }>
         get: () => Promise<import('./types').TasteProfile>
       }
-      listPlugins: () => Promise<import('./types').Plugin[]>
+      listPlugins: (
+        cursor?: import('./types').ContentCursor
+      ) => Promise<import('./types').ContentPage<import('./types').Plugin>>
+      listHomeLibrary: () => Promise<import('./types').HomeLibraryItem[]>
       installPlugin: (id: string, sourceTab?: string) => Promise<import('./types').InstallResult>
       downloadPluginArchive: (id: string, sourceTab?: string) => Promise<{ ok: boolean; path?: string; error?: string }>
       getAutoInstallStatus: () => Promise<import('./types').AutoInstallStatus>
       studio: {
-        list: () => Promise<import('./types').StudioListResult>
+        list: (cursor?: import('./types').ContentCursor) => Promise<import('./types').StudioListResult>
         restore: () => Promise<import('./types').StudioRestoreResult>
         restoreCancel: () => Promise<{ ok: boolean }>
       }
@@ -741,7 +744,9 @@ declare global {
         iconPath?: string,
         uploadId?: string
       ) => Promise<{ ok: boolean; id?: string; error?: string }>
-      listCommunityPlugins: () => Promise<import('./types').CommunityPlugin[]>
+      listCommunityPlugins: (
+        cursor?: import('./types').ContentCursor
+      ) => Promise<import('./types').ContentPage<import('./types').CommunityPlugin>>
       uploadCommunityPlugin: (
         meta: import('./types').UploadMeta,
         filePath: string,
@@ -750,7 +755,10 @@ declare global {
       ) => Promise<{ ok: boolean; error?: string }>
       bumpCommunityDownload: (id: string) => Promise<{ ok: boolean }>
       deleteCommunityPlugin: (id: string) => Promise<{ ok: boolean; error?: string }>
-      listAssets: (kind: import('./types').AssetKind) => Promise<import('./types').CommunityPlugin[]>
+      listAssets: (
+        kind: import('./types').AssetKind,
+        cursor?: import('./types').ContentCursor
+      ) => Promise<import('./types').ContentPage<import('./types').CommunityPlugin>>
       uploadAsset: (
         kind: import('./types').AssetKind,
         meta: import('./types').UploadMeta,
