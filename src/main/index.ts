@@ -49,6 +49,7 @@ import { buildRendererCsp, STORAGE_PUBLIC_BASE_URL } from '../shared/renderer-se
 import { toSafeError } from './errors'
 import { downloadRateFor } from './download-safety'
 import { downloadFile } from './download-file'
+import { withVst3WriteError } from './vst3-write-error'
 import { makeZipExtractionGuard } from './archive/zip-extraction-guard'
 import {
   extFromPath,
@@ -961,7 +962,7 @@ async function installVst3FromZip(
     )
 
     if (!existsSync(vst3Dir)) {
-      mkdirSync(vst3Dir, { recursive: true })
+      withVst3WriteError(() => mkdirSync(vst3Dir, { recursive: true }))
     }
 
     // Рекурсивно ищем .vst3 в распакованной папке
@@ -993,9 +994,9 @@ async function installVst3FromZip(
         if (st.isSymbolicLink()) {
           win.webContents.send('install:log', `Пропущена символическая ссылка: ${entry}`)
         } else if (st.isDirectory()) {
-          copyDirRecursive(src, dst)
+          withVst3WriteError(() => copyDirRecursive(src, dst))
         } else {
-          copyFileSync(src, dst)
+          withVst3WriteError(() => copyFileSync(src, dst))
         }
       }
     } else {
@@ -1008,9 +1009,9 @@ async function installVst3FromZip(
           continue
         }
         if (st.isDirectory()) {
-          copyDirRecursive(vst3, dst)
+          withVst3WriteError(() => copyDirRecursive(vst3, dst))
         } else {
-          copyFileSync(vst3, dst)
+          withVst3WriteError(() => copyFileSync(vst3, dst))
         }
         win.webContents.send('install:log', `Скопирован: ${name}`)
       }
