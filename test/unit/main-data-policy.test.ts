@@ -74,10 +74,22 @@ describe('нормализация настроек', () => {
 
   it('объединяет сохранённые значения с умолчаниями и заменяет прежний системный путь', () => {
     expect(normalizeSettings(
-      { theme: 'light', language: 'en' },
+      {
+        vst3Path: 'D:\\Audio\\VST3',
+        autoUpdate: false,
+        checkUpdateOnStart: false,
+        theme: 'light',
+        language: 'en'
+      },
       defaults,
       () => false
-    )).toEqual({ ...defaults, theme: 'light', language: 'en' })
+    )).toEqual({
+      vst3Path: 'D:\\Audio\\VST3',
+      autoUpdate: false,
+      checkUpdateOnStart: false,
+      theme: 'light',
+      language: 'en'
+    })
 
     expect(normalizeSettings(
       { vst3Path: 'C:\\Program Files\\Common Files\\VST3' },
@@ -86,16 +98,16 @@ describe('нормализация настроек', () => {
     )).toEqual(defaults)
   })
 
-  it('сохраняет текущее поведение для неожиданных типов, лишних полей и __proto__', () => {
+  it('отбрасывает неожиданные типы, лишние поля и __proto__', () => {
     const value = JSON.parse(
       '{"theme":42,"language":"de","extra":"value","__proto__":{"polluted":true}}'
     ) as Record<string, unknown>
     const result = normalizeSettings(value, defaults, () => false) as unknown as Record<string, unknown>
 
-    expect(result.theme).toBe(42)
-    expect(result.language).toBe('de')
-    expect(result.extra).toBe('value')
-    expect(Object.hasOwn(result, '__proto__')).toBe(true)
+    expect(result.theme).toBe(defaults.theme)
+    expect(result.language).toBe(defaults.language)
+    expect(result.extra).toBeUndefined()
+    expect(Object.hasOwn(result, '__proto__')).toBe(false)
     expect(({} as { polluted?: boolean }).polluted).toBeUndefined()
   })
 })
@@ -113,10 +125,14 @@ describe('нормализация базы установленных плаг�
     expect(normalizeInstalled(inherited)).toEqual({ valid: '2026-07-27' })
   })
 
-  it('сохраняет текущее безопасное для прототипа, но лишнее поле __proto__', () => {
-    const result = normalizeInstalled(JSON.parse('{"plugin":"date","__proto__":"value"}'))
+  it('отбрасывает служебные имена свойств', () => {
+    const result = normalizeInstalled(JSON.parse(
+      '{"plugin":"date","__proto__":"value","prototype":"value","constructor":"value"}'
+    ))
     expect(result.plugin).toBe('date')
-    expect(Object.hasOwn(result, '__proto__')).toBe(true)
+    expect(Object.hasOwn(result, '__proto__')).toBe(false)
+    expect(Object.hasOwn(result, 'prototype')).toBe(false)
+    expect(Object.hasOwn(result, 'constructor')).toBe(false)
     expect(Object.getPrototypeOf(result)).toBe(Object.prototype)
   })
 })

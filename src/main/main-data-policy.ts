@@ -16,15 +16,30 @@ export function normalizeSettings(
   isLegacyPath: (path: unknown) => boolean = isLegacyGlobalVst3Path
 ): AppSettings {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return defaults
-  const saved = { ...(value as Partial<AppSettings>) }
-  if (isLegacyPath(saved.vst3Path)) saved.vst3Path = defaults.vst3Path
-  return { ...defaults, ...saved }
+  const saved = value as Record<string, unknown>
+  const normalized: AppSettings = {
+    vst3Path: typeof saved.vst3Path === 'string' ? saved.vst3Path : defaults.vst3Path,
+    autoUpdate: typeof saved.autoUpdate === 'boolean' ? saved.autoUpdate : defaults.autoUpdate,
+    checkUpdateOnStart: typeof saved.checkUpdateOnStart === 'boolean'
+      ? saved.checkUpdateOnStart
+      : defaults.checkUpdateOnStart,
+    theme: typeof saved.theme === 'string' ? saved.theme : defaults.theme,
+    language: saved.language === 'ru' || saved.language === 'en'
+      ? saved.language
+      : defaults.language
+  }
+  if (isLegacyPath(normalized.vst3Path)) normalized.vst3Path = defaults.vst3Path
+  return normalized
 }
 
 export function normalizeInstalled(value: unknown): Record<string, string> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const forbiddenKeys = new Set(['__proto__', 'prototype', 'constructor'])
   return Object.fromEntries(
-    Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+    Object.entries(value).filter(
+      (entry): entry is [string, string] =>
+        typeof entry[1] === 'string' && !forbiddenKeys.has(entry[0])
+    )
   )
 }
 
