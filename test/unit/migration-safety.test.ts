@@ -11,6 +11,11 @@ const comparisonScript = readFileSync(
   resolve('supabase/test/compare-baseline.ps1'),
   'utf8'
 )
+const migrationSmokeScript = readFileSync(
+  resolve('supabase/test/migration-smoke.ps1'),
+  'utf8'
+)
+const ciWorkflow = readFileSync(resolve('.github/workflows/ci.yml'), 'utf8')
 
 const destructiveSql = /^\s*(drop|truncate)\b|^\s*alter\b.*\bdrop\b/i
 
@@ -41,5 +46,19 @@ describe('read-only сверка production', () => {
     expect(comparisonScript).not.toMatch(
       /\b(insert|update|delete|drop|truncate|alter|create|grant|revoke)\b/i
     )
+  })
+})
+
+describe('проверка миграций в CI', () => {
+  it('применяет все SQL-миграции по имени на чистой базе', () => {
+    expect(migrationSmokeScript).toContain("Get-ChildItem -LiteralPath $migrationsPath -Filter '*.sql'")
+    expect(migrationSmokeScript).toContain('Sort-Object Name')
+    expect(migrationSmokeScript).toContain('/workspace/supabase/test/bootstrap.sql')
+    expect(migrationSmokeScript).toContain("foreach ($migration in $migrations)")
+  })
+
+  it('запускается в CI вместе с прежней проверкой schema.sql', () => {
+    expect(ciWorkflow).toContain('./supabase/test/schema-smoke.ps1')
+    expect(ciWorkflow).toContain('./supabase/test/migration-smoke.ps1')
   })
 })

@@ -35,6 +35,10 @@ jobs:
         shell: pwsh
         run: ./supabase/test/schema-smoke.ps1
 
+      - name: Migration smoke test
+        shell: pwsh
+        run: ./supabase/test/migration-smoke.ps1
+
       - name: Lint
         run: npm run lint
 
