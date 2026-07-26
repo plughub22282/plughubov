@@ -625,6 +625,14 @@ alter table public.community_plugins
 create index if not exists community_plugins_kind_idx
   on public.community_plugins (kind);
 
+-- Ленты используют стабильную курсорную сортировку по свежести и id.
+create index if not exists community_plugins_feed_page_idx
+  on public.community_plugins (kind, created_at desc, id desc);
+
+-- Один индекс обслуживает RLS по автору и месячный лимит битов.
+create index if not exists community_plugins_uploader_kind_created_idx
+  on public.community_plugins (uploader_id, kind, created_at desc);
+
 -- ─── RLS: читают все, загружает любой authenticated (только от своего имени) ──
 alter table public.community_plugins enable row level security;
 
