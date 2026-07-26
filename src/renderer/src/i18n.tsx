@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { resolveTranslation } from './i18n-lookup'
 import type { Language } from './types'
 
 type Dict = Record<string, string>
@@ -827,6 +828,7 @@ interface I18nValue {
 }
 
 const I18nContext = createContext<I18nValue | null>(null)
+const IS_DEVELOPMENT = (import.meta as { env?: { DEV?: boolean } }).env?.DEV === true
 
 function normalizeLanguage(value: unknown): Language {
   return value === 'en' ? 'en' : 'ru'
@@ -855,7 +857,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }): React
   }, [])
 
   const t = useCallback((key: string, vars?: Record<string, string | number>) => {
-    const template = dictionaries[language][key] ?? dictionaries.ru[key] ?? key
+    const template = resolveTranslation(dictionaries[language], language, key, IS_DEVELOPMENT)
     return format(template, vars)
   }, [language])
 
