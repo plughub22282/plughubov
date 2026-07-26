@@ -1,10 +1,5 @@
 import React, { Suspense, useCallback, useEffect, useState } from 'react'
 import Home from './components/Home'
-import Catalog from './components/Catalog'
-import Marketplace from './components/Marketplace'
-import PremiumPage from './components/PremiumPage'
-import ReferralPage from './components/ReferralPage'
-import Settings from './components/Settings'
 import AuthScreen from './components/AuthScreen'
 import Onboarding from './components/Onboarding'
 import OnboardingTour from './components/OnboardingTour'
@@ -23,6 +18,11 @@ import type { Tab } from './types'
 
 const Vladon = React.lazy(() => import('./components/Vladon'))
 const AssetMarket = React.lazy(() => import('./components/AssetMarket'))
+const Catalog = React.lazy(() => import('./components/Catalog'))
+const Marketplace = React.lazy(() => import('./components/Marketplace'))
+const PremiumPage = React.lazy(() => import('./components/PremiumPage'))
+const ReferralPage = React.lazy(() => import('./components/ReferralPage'))
+const Settings = React.lazy(() => import('./components/Settings'))
 const UploadPlugin = React.lazy(() => import('./components/UploadPlugin'))
 const AdminCatalogUpload = React.lazy(() => import('./components/AdminCatalogUpload'))
 const KeyManager = React.lazy(() => import('./components/KeyManager'))
