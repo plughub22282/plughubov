@@ -51,10 +51,12 @@ export default function PremiumChat({ user }: { user: PremiumChatUser | null }):
   const [unread, setUnread] = useState(0)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const openRef = useRef(open)
-  openRef.current = open
   // Держим актуальный t в ref, чтобы не пересоздавать подписку при смене языка.
   const tRef = useRef(t)
-  tRef.current = t
+  useEffect(() => {
+    openRef.current = open
+    tRef.current = t
+  }, [open, t])
   // ID уже учтённых сообщений — чтобы realtime-передоставка не задваивала счётчик непрочитанных.
   const seenRef = useRef<Set<string>>(new Set())
 
@@ -68,7 +70,9 @@ export default function PremiumChat({ user }: { user: PremiumChatUser | null }):
     if (!isPremium) return
     let alive = true
 
-    setLoading(true)
+    queueMicrotask(() => {
+      if (alive) setLoading(true)
+    })
     window.api.chat
       .history()
       .then((res) => {
@@ -104,7 +108,7 @@ export default function PremiumChat({ user }: { user: PremiumChatUser | null }):
   }, [messages, open])
 
   useEffect(() => {
-    if (open) setUnread(0)
+    if (open) queueMicrotask(() => setUnread(0))
   }, [open])
 
   if (!isPremium || !user) return null

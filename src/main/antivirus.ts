@@ -290,7 +290,7 @@ async function uploadForAnalysis(filePath: string, size: number): Promise<string
       res = await fetch(url, { method: 'POST', body: form, signal: controller.signal })
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError') {
-        throw new Error('VirusTotal не ответил за отведённое время при загрузке файла.')
+        throw new Error('VirusTotal не ответил за отведённое время при загрузке файла.', { cause: err })
       }
       throw err
     } finally {
@@ -429,9 +429,19 @@ async function verifyWithVirusTotalCached(filePath: string, onLog: ScanLog): Pro
 export async function runSecurityPipeline(zipPath: string, onLog: ScanLog): Promise<ScanResult> {
   const extractDir = join(tmpdir(), `plughub-scan-${Date.now()}-${Math.random().toString(16).slice(2)}`)
   mkdirSync(extractDir, { recursive: true })
+  let extractTimer: NodeJS.Timeout | undefined
   try {
     onLog('Проверка структуры архива…')
-    await extractZip(zipPath, { dir: extractDir, onEntry: makeZipExtractionGuard() })
+    await Promise.race([
+      extractZip(zipPath, { dir: extractDir, onEntry: makeZipExtractionGuard() }),
+      new Promise<never>((_, reject) => {
+        extractTimer = setTimeout(
+          () => reject(new Error('Распаковка архива не уложилась в отведённое время.')),
+          2 * 60_000
+        )
+        extractTimer.unref()
+      })
+    ])
     const signatureResult = scanExtractedTree(extractDir)
     if (!signatureResult.ok) return signatureResult
 
@@ -440,6 +450,7 @@ export async function runSecurityPipeline(zipPath: string, onLog: ScanLog): Prom
     const msg = toSafeError(err, 'Файл не прошёл проверку безопасности.', '[antivirus] runSecurityPipeline error')
     return { ok: false, error: msg }
   } finally {
+    if (extractTimer) clearTimeout(extractTimer)
     try { rmSync(extractDir, { recursive: true, force: true }) } catch { /* ignore */ }
   }
 }

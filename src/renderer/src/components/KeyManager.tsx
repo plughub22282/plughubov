@@ -33,7 +33,9 @@ export default function KeyManager(): React.ReactElement {
     else if (res.error) setError(res.error)
   }, [])
 
-  useEffect(() => { reload() }, [reload])
+  useEffect(() => {
+    queueMicrotask(() => void reload())
+  }, [reload])
 
   const generate = useCallback(async () => {
     if (busy) return

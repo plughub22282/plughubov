@@ -4,12 +4,6 @@ import { useI18n } from '../i18n'
 import { applyTheme, THEMES } from '../utils/theme'
 import { Toggle } from './Toggle'
 
-const DEFAULT_PATHS: Record<string, string> = {
-  Windows: 'C:\\Program Files\\Common Files\\VST3',
-  macOS:   '/Library/Audio/Plug-Ins/VST3',
-  Linux:   '~/.vst3'
-}
-
 // ─── Section icons ─────────────────────────────────────────────────────────────
 
 const IconPalette = () => (
@@ -142,17 +136,19 @@ function Section({ icon, title, children }: {
 export default function Settings() {
   const { language, setLanguage, t } = useI18n()
   const [settings, setSettings]     = useState<AppSettings | null>(null)
+  const [defaultVst3Path, setDefaultVst3Path] = useState('')
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle')
   const settingsRef = useRef<AppSettings | null>(null)
   const timerRef    = useRef<ReturnType<typeof setTimeout> | null>(null)
   const idleRef     = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
-    window.api.getSettings().then((s) => {
-      const next = { ...s, language: s.language ?? 'ru' }
-      setSettings(next)
-      settingsRef.current = next
-    })
+    Promise.all([window.api.getSettings(), window.api.getDefaultVst3Path()]).then(([s, defaultPath]) => {
+        const next = { ...s, language: s.language ?? 'ru' }
+        setSettings(next)
+        setDefaultVst3Path(defaultPath)
+        settingsRef.current = next
+      })
   }, [])
 
   // Чистим отложенные таймеры при размонтировании, чтобы не было setState после unmount.
@@ -312,9 +308,9 @@ export default function Settings() {
               {t('settings.defaultPath', { os: osHint })}{' '}
               <button
                 className="text-accent hover:text-accent-hover no-drag"
-                onClick={() => update('vst3Path', DEFAULT_PATHS[osHint] ?? DEFAULT_PATHS['Windows'])}
+                onClick={() => defaultVst3Path && update('vst3Path', defaultVst3Path)}
               >
-                {DEFAULT_PATHS[osHint] ?? DEFAULT_PATHS['Windows']}
+                {defaultVst3Path || settings.vst3Path}
               </button>
             </p>
           </div>

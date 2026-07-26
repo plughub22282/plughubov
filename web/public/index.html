@@ -5,26 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PlugHub — маркетплейс VST3-плагинов с автоустановкой в один клик</title>
   <meta name="description" content="PlugHub — устанавливайте VST3-плагины в один клик с антивирус-защитой, облачной студией и community-маркетплейсом FLP, шаблонов, лупов и битов." />
+  <link rel="stylesheet" href="/tailwind.css" />
   <link rel="stylesheet" href="/theme.css" />
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          colors: {
-            bg: '#020203', panel: '#0a0b0d', card: '#101114', bdr: '#26282e', 'bdr-a': '#666c79',
-            accent: '#d6dbe5', 'accent-hover': '#ffffff'
-          },
-          fontFamily: {
-            sans: ['Inter', '-apple-system', 'Segoe UI', 'sans-serif'],
-            mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'monospace']
-          }
-        }
-      }
-    }
-  </script>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet" />
 </head>
 <body class="font-sans text-slate-200 antialiased">
 
@@ -367,66 +349,6 @@
     </div>
   </footer>
 
-  <script>
-    // ─── Курсор-свечение ───────────────────────────────────────────────────
-    window.addEventListener('pointermove', (e) => {
-      document.documentElement.style.setProperty('--mx', e.clientX + 'px')
-      document.documentElement.style.setProperty('--my', e.clientY + 'px')
-    })
-
-    // ─── Появление при скролле ─────────────────────────────────────────────
-    const io = new IntersectionObserver((entries) => {
-      entries.forEach((e) => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target) } })
-    }, { threshold: 0.12 })
-    document.querySelectorAll('.reveal').forEach((el) => io.observe(el))
-
-    // ─── Анимированные счётчики ────────────────────────────────────────────
-    const counters = new IntersectionObserver((entries) => {
-      entries.forEach((e) => {
-        if (!e.isIntersecting) return
-        const el = e.target, to = +el.dataset.to
-        let n = 0
-        const step = () => { n += Math.max(1, Math.ceil(to / 20)); if (n >= to) { el.textContent = to } else { el.textContent = n; requestAnimationFrame(step) } }
-        step(); counters.unobserve(el)
-      })
-    }, { threshold: 0.6 })
-    document.querySelectorAll('.count').forEach((el) => counters.observe(el))
-  </script>
-
-  <script>
-    // ─── Автообновление версии (та же логика, что и раньше) ────────────────
-    function setDownload(id, url) {
-      const el = document.getElementById(id)
-      if (!el) return
-      if (url) { el.href = url; el.classList.remove('hidden') }
-      else el.classList.add('hidden')
-    }
-    async function refreshVersion() {
-      let release = null
-      try {
-        const res = await fetch('/api/releases/latest', { cache: 'no-store' })
-        release = (await res.json())?.release ?? null
-      } catch { return }
-      const banner = document.getElementById('versionBanner')
-      const heroBadge = document.getElementById('heroBadge')
-      const heroDownload = document.getElementById('heroDownload')
-      if (!release) { if (banner) banner.classList.add('hidden'); return }
-      const d = release.downloads || {}
-      document.getElementById('versionNumber').textContent = 'v' + release.version
-      const notesEl = document.getElementById('versionNotes')
-      if (release.notes) { notesEl.textContent = '— ' + release.notes; notesEl.classList.remove('hidden') } else notesEl.classList.add('hidden')
-      if (banner) banner.classList.remove('hidden')
-      if (heroBadge) heroBadge.textContent = 'Версия ' + release.version + ' · Windows · macOS · Linux'
-      const primary = d.windows || d.mac || d.linux
-      if (heroDownload && primary) heroDownload.href = primary
-      setDownload('dlWindows', d.windows)
-      setDownload('dlMac', d.mac)
-      setDownload('dlLinux', d.linux)
-      const hint = document.getElementById('dlHint')
-      if (hint) hint.textContent = 'Версия ' + release.version + ' · обновляется автоматически'
-    }
-    refreshVersion()
-    setInterval(refreshVersion, 60_000)
-  </script>
+  <script src="/index.js" defer></script>
 </body>
 </html>

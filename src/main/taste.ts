@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync, renameSync } from 'fs'
 import { rejectUntrustedSender } from './ipc-security'
 import {
   applyTasteEvent,
+  createCategoryStore,
   emptyStore,
   rankCategories,
   type CategoryStat,
@@ -39,7 +40,9 @@ function loadStore(): TasteStore {
       version: 1,
       updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
       totalEvents: typeof parsed.totalEvents === 'number' ? parsed.totalEvents : 0,
-      categories: parsed.categories && typeof parsed.categories === 'object' ? parsed.categories : {},
+      categories: parsed.categories && typeof parsed.categories === 'object'
+        ? createCategoryStore(parsed.categories)
+        : createCategoryStore(),
       recent: Array.isArray(parsed.recent) ? parsed.recent : []
     }
   } catch {

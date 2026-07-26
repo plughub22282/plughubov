@@ -65,6 +65,26 @@ alter table public.profiles
   add column if not exists onboarding_daw text,
   add column if not exists onboarding_genre text;
 
+-- ─── Streak-поля ─────────────────────────────────────────────────────────────
+-- Эти колонки должны существовать ДО prevent_role_change() и реферальных SQL-
+-- функций ниже: PostgreSQL валидирует ссылки из LANGUAGE SQL при CREATE FUNCTION.
+alter table public.profiles
+  add column if not exists streak_count           int  not null default 0;
+alter table public.profiles
+  add column if not exists streak_last_date       date;
+alter table public.profiles
+  add column if not exists streak_reward_stage     int  not null default 0;
+alter table public.profiles
+  add column if not exists streak_reward_pending   boolean not null default false;
+alter table public.profiles
+  add column if not exists bonus_beat_slots        int  not null default 0;
+alter table public.profiles
+  add column if not exists bonus_beat_slots_month  date;
+alter table public.profiles
+  add column if not exists bonus_download_slots    int  not null default 0;
+alter table public.profiles
+  add column if not exists bonus_download_slots_month date;
+
 create unique index if not exists profiles_referral_code_uidx
   on public.profiles (referral_code)
   where referral_code is not null;
@@ -204,24 +224,6 @@ as $$
   select role from public.profiles where id = auth.uid();
 $$;
 
--- Серверный признак premium. Именно его используют RLS/Storage policies; клиентский
--- флаг premium в Electron нужен только для UI и не является источником доверия.
-create or replace function public.has_premium()
-  returns boolean
-  language sql
-  stable
-  security definer
-  set search_path = public
-as $$
-  select exists (
-      select 1
-      from public.profiles p
-      where p.id = auth.uid()
-        and p.premium_until is not null
-        and p.premium_until > now()
-    );
-$$;
-
 -- Проверяет, что публичный URL community-файла указывает на путь текущего
 -- пользователя в Cloud.ru Evolution Object Storage (см. supabase/functions/storage-proxy).
 -- Для plugin: <uid>/file.zip; для ассетов: <kind>/<uid>/file.ext.
@@ -230,6 +232,14 @@ $$;
 -- https://plughub.s3.cloud.ru, либо другой публичный домен бакета.
 -- То же значение должно быть в STORAGE_PUBLIC_BASE_URL в src/main/index.ts и
 -- Supabase secret STORAGE_PUBLIC_BASE_URL для Edge Function storage-proxy.
+create or replace function public.storage_public_base_url()
+  returns text
+  language sql
+  immutable
+as $$
+  select 'https://plughub.s3.cloud.ru'::text;
+$$;
+
 create or replace function public.community_storage_url_matches(
   p_url text,
   p_kind text,
@@ -243,9 +253,9 @@ as $$
   select case
     when p_url is null or p_uid is null then false
     when coalesce(p_kind, 'plugin') = 'plugin' then
-      p_url like 'https://plughub.s3.cloud.ru/community-plugins/' || p_uid::text || '/%'
+      p_url like public.storage_public_base_url() || '/community-plugins/' || p_uid::text || '/%'
     else
-      p_url like 'https://plughub.s3.cloud.ru/community-plugins/' || coalesce(p_kind, 'plugin') || '/' || p_uid::text || '/%'
+      p_url like public.storage_public_base_url() || '/community-plugins/' || coalesce(p_kind, 'plugin') || '/' || p_uid::text || '/%'
   end;
 $$;
 
@@ -354,9 +364,8 @@ begin
 end;
 $$;
 
--- ─── Генерация кодов (только владелец; вызывается из приложения или SQL Editor) ─
--- Пример из SQL Editor: select * from public.generate_premium_codes(10, 'июнь-2026');
--- Возвращает список новых кодов формата ABCD-EFGH-JKLM-NPQR (без похожих символов).
+-- Серверный признак premium. Именно его используют RLS/Storage policies; клиентский
+-- флаг premium в Electron нужен только для UI и не является источником доверия.
 create or replace function public.has_premium()
   returns boolean
   language sql
@@ -373,6 +382,40 @@ as $$
         and p.premium_until > now()
     );
 $$;
+
+-- Проверенное имя Discord берём из auth.identities, а не из изменяемого profiles
+-- или user_metadata. Community-публикации обязаны использовать именно его.
+create or replace function public.current_verified_display_name()
+  returns text
+  language sql
+  stable
+  security definer
+  set search_path = public, auth
+as $$
+  select coalesce(
+      nullif(btrim(i.identity_data ->> 'full_name'), ''),
+      nullif(btrim(i.identity_data ->> 'name'), ''),
+      nullif(btrim(i.identity_data ->> 'user_name'), ''),
+      nullif(split_part(coalesce(u.email, ''), '@', 1), ''),
+      'Аноним'
+    )
+    from auth.users u
+    left join lateral (
+      select identity_data
+        from auth.identities
+        where user_id = u.id and provider = 'discord'
+        order by created_at asc
+        limit 1
+    ) i on true
+    where u.id = auth.uid();
+$$;
+
+revoke execute on function public.current_verified_display_name() from public;
+grant  execute on function public.current_verified_display_name() to authenticated;
+
+-- ─── Генерация кодов (только владелец; вызывается из приложения или SQL Editor) ─
+-- Пример из SQL Editor: select * from public.generate_premium_codes(10, 'июнь-2026');
+-- Возвращает список новых кодов формата ABCD-EFGH-JKLM-NPQR (без похожих символов).
 
 -- Старую 2-арг сигнатуру убираем, чтобы вызов (int, text) не был неоднозначным
 -- при наличии 3-арг перегрузки со сроком действия.
@@ -594,6 +637,11 @@ create policy community_insert_own on public.community_plugins
   for insert to authenticated
   with check (
     uploader_id = auth.uid()
+    and author = public.current_verified_display_name()
+    and (
+      public.is_owner()
+      or author !~* '^\s*plug[\s._-]*hub(?:[\s._-]*official)?\s*$'
+    )
     and kind in ('plugin', 'flp', 'template', 'loop', 'drumkit', 'beat', 'preset')
     and cardinality(tags) <= 5
     and not exists (
@@ -608,8 +656,8 @@ create policy community_insert_own on public.community_plugins
       or coalesce(nullif(price, ''), null) is not null
     )
     and (
-      kind <> 'beat'
-      or payment_url ~* '^https://(t\.me|telegram\.me)/[A-Za-z0-9_/?=&.-]+$'
+      (kind = 'beat' and payment_url ~* '^https://(t\.me|telegram\.me)/[A-Za-z0-9_/?=&.-]+$')
+      or (kind <> 'beat' and payment_url is null and price is null)
     )
     -- Пресеты: оба preview-клипа (с эффектами / без) обязательны и должны лежать
     -- в папке текущего пользователя — иначе живое A/B-сравнение показывать нечего.
@@ -633,16 +681,6 @@ drop policy if exists community_delete_own on public.community_plugins;
 create policy community_delete_own on public.community_plugins
   for delete to authenticated
   using (uploader_id = auth.uid() or public.is_owner());
-
--- ─── Счётчик скачиваний: инкремент может любой (через security definer RPC) ──
-create or replace function public.bump_community_download(p_id uuid)
-  returns void
-  language sql
-  security definer
-  set search_path = public
-as $$
-  update public.community_plugins set downloads = downloads + 1 where id = p_id;
-$$;
 
 -- ============================================================================
 --  Премиум-чат — единая общая комната для всех premium-подписчиков
@@ -1002,11 +1040,12 @@ create trigger trg_sync_author_premium
 --  РЕФЕРАЛЬНАЯ ПРОГРАММА
 --  Пригласи 5 «засчитанных» человек → +14 дней премиума (за каждый блок из 5).
 --
---  Защита от накрутки (оба условия обязательны, чтобы реферал был «засчитан»):
+--  Защита от накрутки (все три условия обязательны, чтобы реферал был «засчитан»):
 --   1) возраст Discord-аккаунта приглашённого ≥ 30 дней — вычисляется на сервере
 --      из snowflake, юзер подделать не может (тамперпруф);
 --   2) отпечаток устройства приглашённого отличается от устройства реферера и от
 --      других его рефералов — отсекает «5 своих аккаунтов на одном ПК».
+--   3) приглашённый возвращался в приложение минимум 3 дня подряд (streak >= 3).
 --
 --  ВАЖНО: отпечаток устройства формирует клиент (main-процесс), поэтому это
 --  «поднять цену абуза», а не абсолютная защита (как и клиентский троттлинг).
@@ -1289,6 +1328,7 @@ end;
 $$;
 
 revoke execute on function public.redeem_referral_rewards() from public;
+grant  execute on function public.redeem_referral_rewards() to authenticated;
 
 -- ─── VirusTotal proxy: общий rate-limit ────────────────────────────────────
 -- Единственная строка-семафор для supabase/functions/vt-proxy. Реальный VT
@@ -1305,7 +1345,6 @@ insert into public.vt_rate_limit (id) values (true) on conflict do nothing;
 alter table public.vt_rate_limit enable row level security;
 -- Доступа у клиента нет вообще: читает/пишет только service-role внутри
 -- Edge Function (RLS включён, политик нет → закрыто для anon/authenticated).
-grant  execute on function public.redeem_referral_rewards() to authenticated;
 
 -- ─── AI-ассистент: общий rate-limit прокси + квоты пользователей ───────────
 -- Единственная строка-семафор для supabase/functions/ai-proxy, тот же приём,
@@ -1373,6 +1412,37 @@ $$;
 revoke execute on function public.consume_named_quota(text, int, interval) from public;
 grant  execute on function public.consume_named_quota(text, int, interval) to authenticated;
 
+-- ─── Счётчик скачиваний: только authenticated, с дневным лимитом ─────────────
+-- Объявлен после consume_named_quota, чтобы schema.sql применялся на чистой БД
+-- без ссылок на ещё не созданные функции.
+create or replace function public.bump_community_download(p_id uuid)
+  returns void
+  language plpgsql
+  security definer
+  set search_path = public
+as $$
+declare
+  v_allowed boolean;
+begin
+  if auth.uid() is null then
+    raise exception 'UNAUTHORIZED';
+  end if;
+  select q.allowed into v_allowed
+    from public.consume_named_quota(
+      'community_download_bump_daily',
+      200,
+      interval '24 hours'
+    ) q;
+  if not coalesce(v_allowed, false) then
+    raise exception 'DOWNLOAD_RATE_LIMIT';
+  end if;
+  update public.community_plugins set downloads = downloads + 1 where id = p_id;
+end;
+$$;
+
+revoke execute on function public.bump_community_download(uuid) from public;
+grant  execute on function public.bump_community_download(uuid) to authenticated;
+
 -- Прочитать текущий остаток именованного лимита БЕЗ списания (для UI).
 create or replace function public.peek_named_quota(p_counter_key text, p_limit int, p_period interval default interval '24 hours')
   returns table (used_now int, limit_val int, resets_at timestamptz)
@@ -1406,23 +1476,8 @@ grant  execute on function public.peek_named_quota(text, int, interval) to authe
 
 -- ─── Streak-система (подпроект 2 Блока 1) ───────────────────────────────────
 -- Считаем подряд идущие календарные дни (UTC) захода. Пороги 3/7/28 → выбор
--- одной из двух наград. Все 8 колонок под защитой prevent_role_change (ниже).
-alter table public.profiles
-  add column if not exists streak_count           int  not null default 0;
-alter table public.profiles
-  add column if not exists streak_last_date       date;
-alter table public.profiles
-  add column if not exists streak_reward_stage     int  not null default 0;
-alter table public.profiles
-  add column if not exists streak_reward_pending   boolean not null default false;
-alter table public.profiles
-  add column if not exists bonus_beat_slots        int  not null default 0;
-alter table public.profiles
-  add column if not exists bonus_beat_slots_month  date;
-alter table public.profiles
-  add column if not exists bonus_download_slots    int  not null default 0;
-alter table public.profiles
-  add column if not exists bonus_download_slots_month date;
+-- одной из двух наград. Колонки объявлены рядом с profiles в начале схемы, чтобы
+-- все функции ниже создавались и на совершенно чистой базе.
 
 -- ─── touch_streak() ─────────────────────────────────────────────────────────
 -- Раз за сессию отмечает заход. Идемпотентно в рамках дня (diff=0 → no-op).

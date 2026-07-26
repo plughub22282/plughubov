@@ -62,7 +62,7 @@ export function TasteProvider({ children }: { children: React.ReactNode }): Reac
   }, [])
 
   useEffect(() => {
-    void load()
+    queueMicrotask(() => void load())
   }, [load])
 
   const record = useCallback(

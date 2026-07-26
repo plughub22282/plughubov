@@ -104,6 +104,15 @@ describe('граничные значения и защита от мусора'
     expect(cleanStr('x'.repeat(500)).length).toBeLessThanOrEqual(120)
   })
 
+  it('не допускает прототипное загрязнение через имя категории', () => {
+    const store = emptyStore()
+    const originalPrototype = Object.getPrototypeOf(store.categories)
+    applyTasteEvent(store, { type: 'play', category: '__proto__' }, T0)
+    applyTasteEvent(store, { type: 'play', category: 'constructor' }, T0)
+    expect(Object.getPrototypeOf(store.categories)).toBe(originalPrototype)
+    expect(Object.keys(store.categories)).toEqual([])
+  })
+
   it('normalizeCategoryStat выдаёт конечные числа из мусорного ввода (нет NaN)', () => {
     const bad = { score: NaN, opens: Infinity, plays: 'x', downloads: undefined, lastAt: null }
     // @ts-expect-error — намеренно мусорный ввод: проверяем санитизацию нетипизированных данных

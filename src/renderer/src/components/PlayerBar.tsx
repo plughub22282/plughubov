@@ -182,7 +182,9 @@ export function PlayerBar(): React.ReactElement | null {
   const { current, playing, currentTime, duration, volume, togglePlay, seekTo, setVolume, close } = usePlayer()
   // Громкость на момент mute — чтобы клик по иконке восстанавливал прежний уровень, а не всегда 100%.
   const lastVolumeRef = useRef(volume || 1)
-  if (volume > 0) lastVolumeRef.current = volume
+  useEffect(() => {
+    if (volume > 0) lastVolumeRef.current = volume
+  }, [volume])
   const effectiveDuration = current?.limitSec && current.limitSec > 0
     ? Math.min(current.limitSec, duration || current.limitSec)
     : duration

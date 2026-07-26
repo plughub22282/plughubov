@@ -6,13 +6,18 @@
   "main": "server.js",
   "type": "commonjs",
   "scripts": {
+    "build": "npm run build:css",
+    "build:css": "tailwindcss -c tailwind.config.js -i tailwind.input.css -o public/tailwind.css --minify",
     "start": "node server.js",
-    "dev": "node --watch server.js"
+    "dev": "npm run build:css && node --watch server.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.108.2",
     "cookie-parser": "^1.4.7",
     "dotenv": "^16.4.5",
     "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "tailwindcss": "^3.4.17"
   }
 }

@@ -267,7 +267,7 @@ export default function Marketplace() {
   }, [])
 
   useEffect(() => {
-    fetchPlugins()
+    queueMicrotask(() => void fetchPlugins())
     window.api.auth.getState().then((s) => {
       setIsOwner(!!s.isOwner)
     })

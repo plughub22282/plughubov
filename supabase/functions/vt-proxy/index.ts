@@ -18,16 +18,52 @@ const VT_THROTTLE_POLL_MS = 1_000
 const VT_THROTTLE_MAX_WAIT_MS = 25_000 // держим в пределах бюджета одного вызова функции
 
 const VT_API_KEY = Deno.env.get('VIRUSTOTAL_API_KEY')
+const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
+const SUPABASE_ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY') ?? ''
+const VT_DAILY_FREE = 50
+const VT_DAILY_PREMIUM = 200
 
 // SUPABASE_URL и SUPABASE_SERVICE_ROLE_KEY доступны автоматически в любой
 // Edge Function — заводить их руками через `supabase secrets set` не нужно.
-const admin = createClient(Deno.env.get('SUPABASE_URL') ?? '', Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '')
+const admin = createClient(SUPABASE_URL, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '')
 
 class HttpError extends Error {
   status: number
   constructor(status: number, message: string) {
     super(message)
     this.status = status
+  }
+}
+
+function userClientFrom(req: Request) {
+  return createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    global: { headers: { Authorization: req.headers.get('Authorization') ?? '' } }
+  })
+}
+
+interface QuotaResult {
+  allowed: boolean
+}
+
+async function consumeUserQuota(req: Request): Promise<void> {
+  const client = userClientFrom(req)
+  const { data: isPremium, error: premiumError } = await client.rpc('has_premium')
+  if (premiumError) {
+    console.error('[vt-proxy] has_premium error:', premiumError)
+    throw new HttpError(500, 'Не удалось проверить статус подписки.')
+  }
+  const limit = isPremium ? VT_DAILY_PREMIUM : VT_DAILY_FREE
+  const { data, error } = await client.rpc('consume_named_quota', {
+    p_counter_key: 'vt_proxy_daily',
+    p_limit: limit
+  })
+  const result = (data as QuotaResult[] | null)?.[0]
+  if (error || !result) {
+    console.error('[vt-proxy] consume_named_quota error:', error)
+    throw new HttpError(500, 'Не удалось проверить лимит VirusTotal.')
+  }
+  if (!result.allowed) {
+    throw new HttpError(429, `Дневной лимит VirusTotal исчерпан (${limit}/сутки).`)
   }
 }
 
@@ -80,8 +116,9 @@ function verdictFromStats(stats?: { malicious?: number; suspicious?: number }): 
 }
 
 /** Фаза А: быстрая проверка по SHA256 уже известного VirusTotal файла. */
-async function handleLookup(hash: string) {
-  if (!hash) throw new HttpError(400, 'Не передан hash.')
+async function handleLookup(req: Request, hash: string) {
+  if (!/^[a-f0-9]{64}$/i.test(hash)) throw new HttpError(400, 'Некорректный SHA256.')
+  await consumeUserQuota(req)
   const res = await vtCall(`/files/${hash}`)
   if (res.status === 404) return { verdict: 'unknown' as const }
   if (!res.ok) throw new HttpError(502, `VirusTotal вернул ошибку (${res.status}).`)
@@ -90,7 +127,8 @@ async function handleLookup(hash: string) {
 }
 
 /** Ссылка для прямой загрузки больших (>32 МБ) файлов — байты идут с клиента напрямую в VT, не через прокси. */
-async function handleUploadUrl() {
+async function handleUploadUrl(req: Request) {
+  await consumeUserQuota(req)
   const res = await vtCall('/files/upload_url')
   if (!res.ok) throw new HttpError(502, 'Не удалось получить ссылку загрузки VirusTotal для крупного файла.')
   const body = (await res.json()) as { data?: string }
@@ -105,6 +143,7 @@ async function handleUploadSmall(req: Request) {
     throw new HttpError(400, 'Некорректный формат загрузки файла.')
   }
   if (!req.body) throw new HttpError(400, 'Пустое тело запроса.')
+  await consumeUserQuota(req)
 
   // Security: stream the client multipart body to VT instead of arrayBuffer()+Blob duplication in memory.
   const res = await vtCall('/files', {
@@ -118,8 +157,11 @@ async function handleUploadSmall(req: Request) {
   return { analysisId: body.data.id }
 }
 /** Один опрос статуса анализа — цикл ожидания остаётся на клиенте (см. pollAnalysis в antivirus.ts). */
-async function handlePoll(analysisId: string) {
-  if (!analysisId) throw new HttpError(400, 'Не передан analysisId.')
+async function handlePoll(req: Request, analysisId: string) {
+  if (!/^[A-Za-z0-9_=-]{1,200}$/.test(analysisId)) {
+    throw new HttpError(400, 'Некорректный идентификатор анализа.')
+  }
+  await consumeUserQuota(req)
   const res = await vtCall(`/analyses/${analysisId}`)
   if (!res.ok) throw new HttpError(502, `VirusTotal вернул ошибку при опросе анализа (${res.status}).`)
   const body = (await res.json()) as {
@@ -140,15 +182,15 @@ Deno.serve(async (req) => {
     switch (action) {
       case 'lookup': {
         const { hash } = (await req.json()) as { hash?: string }
-        return jsonResponse(await handleLookup(hash ?? ''))
+        return jsonResponse(await handleLookup(req, hash ?? ''))
       }
       case 'upload-url':
-        return jsonResponse(await handleUploadUrl())
+        return jsonResponse(await handleUploadUrl(req))
       case 'upload-small':
         return jsonResponse(await handleUploadSmall(req))
       case 'poll': {
         const { analysisId } = (await req.json()) as { analysisId?: string }
-        return jsonResponse(await handlePoll(analysisId ?? ''))
+        return jsonResponse(await handlePoll(req, analysisId ?? ''))
       }
       default:
         return jsonResponse({ error: 'Unknown action' }, 404)

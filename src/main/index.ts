@@ -45,6 +45,7 @@ import {
   normalizeHashtags,
   stripTrailingHashtagLine
 } from '../shared/hashtags'
+import { buildRendererCsp, STORAGE_PUBLIC_BASE_URL } from '../shared/renderer-security'
 import { toSafeError } from './errors'
 import { downloadRateFor } from './download-safety'
 import { downloadFile } from './download-file'
@@ -68,21 +69,6 @@ interface AppSettings {
   language: 'ru' | 'en'
 }
 
-interface Plugin {
-  id: string
-  name: string
-  author: string
-  version: string
-  description: string
-  category: string
-  size: string
-  downloadUrl: string
-  iconUrl?: string
-  tags?: string[]
-  installed?: boolean
-  installDate?: string
-}
-
 interface UploadAssetOptions {
   previewBuffer?: ArrayBuffer | Uint8Array | number[]
   previewFileName?: string
@@ -102,9 +88,20 @@ type ContentSource = 'catalog' | 'community'
 
 function getDefaultVst3Path(): string {
   const p = platform()
-  if (p === 'win32') return 'C:\\Program Files\\Common Files\\VST3'
-  if (p === 'darwin') return '/Library/Audio/Plug-Ins/VST3'
+  if (p === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local')
+    return join(localAppData, 'Programs', 'Common', 'VST3')
+  }
+  if (p === 'darwin') return join(homedir(), 'Library', 'Audio', 'Plug-Ins', 'VST3')
   return join(homedir(), '.vst3')
+}
+
+function isLegacyGlobalVst3Path(value: unknown): boolean {
+  if (typeof value !== 'string') return false
+  const normalized = resolve(value)
+  if (platform() === 'win32') return normalized === resolve('C:\\Program Files\\Common Files\\VST3')
+  if (platform() === 'darwin') return normalized === resolve('/Library/Audio/Plug-Ins/VST3')
+  return false
 }
 
 function getSettingsPath(): string {
@@ -147,14 +144,6 @@ function safeDownloadName(value: string, fallback: string): string {
   return trimmed
 }
 
-// Публичный адрес Cloud.ru Evolution Object Storage. Это не секрет: адрес нужен для
-// CSP и для обратного вычисления ключа объекта при удалении публикации. Укажите либо
-// path-style URL бакета, например
-// https://s3.cloud.ru/<bucket-name>, либо отдельный публичный домен бакета.
-// То же значение должно быть в Supabase secret STORAGE_PUBLIC_BASE_URL и в
-// public.community_storage_url_matches() в supabase/schema.sql.
-const STORAGE_PUBLIC_BASE_URL = 'https://plughub.s3.cloud.ru'
-
 /** Обратное преобразование publicUrl → ключ объекта относительно namespace (для удаления). */
 function objectKeyFromPublicUrl(value: string | null | undefined, namespacePrefix: string): string | null {
   if (!value) return null
@@ -185,7 +174,9 @@ function loadSettings(): AppSettings {
   }
   try {
     const raw = readFileSync(getSettingsPath(), 'utf-8')
-    return { ...defaults, ...JSON.parse(raw) }
+    const saved = JSON.parse(raw) as Partial<AppSettings>
+    if (isLegacyGlobalVst3Path(saved.vst3Path)) saved.vst3Path = defaults.vst3Path
+    return { ...defaults, ...saved }
   } catch {
     return defaults
   }
@@ -197,9 +188,8 @@ function saveSettings(settings: AppSettings): void {
 
 /**
  * Каталоги, куда нельзя направлять vst3Path, даже если запрос пришёл от доверенного
- * фрейма: на Windows приложение ставится с requestedExecutionLevel=requireAdministrator
- * (см. package.json), поэтому запись в системный/автозагрузочный каталог — это готовый
- * вектор закрепления, а не просто "неудобное" значение настройки.
+ * фрейма. Приложение работает без повышения прав; запрет системных и автозагрузочных
+ * путей остаётся defense-in-depth на случай компрометации renderer.
  */
 function getForbiddenVst3Roots(): string[] {
   const roots: string[] = []
@@ -346,7 +336,7 @@ async function uploadFileToStorage(
       signal: controller.signal
     })
   } catch (err: unknown) {
-    if (err instanceof Error && err.name === 'AbortError') throw new Error(STORAGE_TIMEOUT_MSG)
+    if (err instanceof Error && err.name === 'AbortError') throw new Error(STORAGE_TIMEOUT_MSG, { cause: err })
     throw err
   } finally {
     clearTimeout(timer)
@@ -373,6 +363,8 @@ async function deleteFromStorage(namespace: StorageNamespace, keys: string[]): P
 // в тот же withTimeout, чтобы зависшая проверка не держала IPC-хендлер вечно.
 const VALIDATE_UPLOAD_TIMEOUT_MS = 60_000
 const VALIDATE_TIMEOUT_MSG = 'Проверка содержимого архива не уложилась в отведённое время.'
+const EXTRACT_TIMEOUT_MS = 2 * 60_000
+const EXTRACT_TIMEOUT_MSG = 'Распаковка архива не уложилась в отведённое время.'
 
 const AUDIO_FILE_EXTS = new Set(['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac'])
 const IMAGE_FILE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp'])
@@ -634,71 +626,6 @@ function wavDurationSec(buffer: Buffer): number | null {
   if (!byteRate || !dataSize) return null
   return dataSize / byteRate
 }
-
-// ─── Mock marketplace data ────────────────────────────────────────────────────
-
-const MOCK_PLUGINS: Plugin[] = [
-  {
-    id: 'vital-synth',
-    name: 'Vital',
-    author: 'Matt Tytel',
-    version: '1.5.5',
-    description: 'Wavetable synthesizer с возможностью визуализации спектра в реальном времени.',
-    category: 'Synthesizer',
-    size: '45 MB',
-    downloadUrl: 'https://example.com/plugins/vital.zip'
-  },
-  {
-    id: 'surge-xt',
-    name: 'Surge XT',
-    author: 'Surge Synth Team',
-    version: '1.3.1',
-    description: 'Мощный гибридный синтезатор с сотнями пресетов.',
-    category: 'Synthesizer',
-    size: '150 MB',
-    downloadUrl: 'https://example.com/plugins/surge-xt.zip'
-  },
-  {
-    id: 'dragonfly-reverb',
-    name: 'Dragonfly Reverb',
-    author: 'Michael Willis',
-    version: '3.2.9',
-    description: 'Набор алгоритмических ревербераторов высокого качества.',
-    category: 'Reverb',
-    size: '3 MB',
-    downloadUrl: 'https://example.com/plugins/dragonfly.zip'
-  },
-  {
-    id: 'mda-epiano',
-    name: 'MDA ePiano',
-    author: 'MDA',
-    version: '1.0.1',
-    description: 'Классическое электропианино на основе синтеза Rhodes.',
-    category: 'Instrument',
-    size: '2 MB',
-    downloadUrl: 'https://example.com/plugins/mda-epiano.zip'
-  },
-  {
-    id: 'odin2',
-    name: 'Odin 2',
-    author: 'TheWaveWarden',
-    version: '2.3.4',
-    description: 'Полуфизический синтезатор с модульной маршрутизацией.',
-    category: 'Synthesizer',
-    size: '18 MB',
-    downloadUrl: 'https://example.com/plugins/odin2.zip'
-  },
-  {
-    id: 'loudmax',
-    name: 'LoudMax',
-    author: 'Thomas Mundt',
-    version: '1.45',
-    description: 'Look-ahead brick-wall лимитер для мастеринга.',
-    category: 'Dynamics',
-    size: '1 MB',
-    downloadUrl: 'https://example.com/plugins/loudmax.zip'
-  }
-]
 
 // ─── Download helper ──────────────────────────────────────────────────────────
 
@@ -984,17 +911,6 @@ function descriptionFromRow(row: DbCommunityPlugin): string {
   return stripTrailingHashtagLine(row.description ?? '')
 }
 
-async function likedCommunityIds(ids: string[], userId?: string | null): Promise<Set<string>> {
-  if (!userId || ids.length === 0) return new Set()
-  const { data, error } = await supabase
-    .from('community_likes')
-    .select('plugin_id')
-    .eq('user_id', userId)
-    .in('plugin_id', ids)
-  if (error) return new Set()
-  return new Set(((data ?? []) as Array<{ plugin_id: string }>).map((row) => row.plugin_id))
-}
-
 function isMissingTagsColumnError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error)
   return msg.includes('tags') && (msg.includes('column') || msg.includes('schema cache'))
@@ -1016,6 +932,15 @@ async function insertCommunityPlugin(row: Record<string, unknown>, tags: string[
   if (fallback.error) throw fallback.error
 }
 
+async function verifiedCommunityAuthor(): Promise<string> {
+  const { data, error } = await supabase.rpc('current_verified_display_name')
+  if (error || typeof data !== 'string' || !data.trim()) {
+    if (error) console.error('[Supabase] current_verified_display_name error:', error)
+    throw new Error('Не удалось подтвердить имя автора через Discord.')
+  }
+  return data.trim()
+}
+
 // Install helper
 
 async function installVst3FromZip(
@@ -1029,7 +954,11 @@ async function installVst3FromZip(
   mkdirSync(extractDir, { recursive: true })
 
   try {
-    await extractZip(zipPath, { dir: extractDir, onEntry: makeZipExtractionGuard() })
+    await withTimeout(
+      extractZip(zipPath, { dir: extractDir, onEntry: makeZipExtractionGuard() }),
+      EXTRACT_TIMEOUT_MS,
+      EXTRACT_TIMEOUT_MSG
+    )
 
     if (!existsSync(vst3Dir)) {
       mkdirSync(vst3Dir, { recursive: true })
@@ -1115,8 +1044,8 @@ let sessionHardened = false
 /**
  * Глобальная защита сессии рендерера:
  *  • Content-Security-Policy — рендерер не может подгружать удалённый код. Картинки
- *    идут из Supabase storage и Discord CDN, аудио — из Supabase; вся сеть к Supabase
- *    живёт в main-процессе (CSP на него не распространяется), поэтому connect-src узкий.
+ *    и аудио идут из публичного Object Storage/Discord CDN; API-вызовы к Supabase
+ *    живут в main-процессе (CSP на него не распространяется), поэтому connect-src узкий.
  *  • Запрет любых запросов разрешений (камера, микрофон, гео и т.п.) — приложению
  *    они не нужны.
  *  • Запрет подключения <webview>.
@@ -1125,31 +1054,7 @@ function hardenSession(isDev: boolean, devServerUrl: string | undefined): void {
   if (sessionHardened) return
   sessionHardened = true
 
-  const supabaseOrigin = 'https://*.supabase.co'
-  const discordCdn = 'https://cdn.discordapp.com'
-  // Cloud.ru Object Storage — origin новых загрузок. supabaseOrigin остаётся в
-  // списке ради файлов, загруженных туда до миграции.
-  const storageOrigin = new URL(STORAGE_PUBLIC_BASE_URL).origin
-  const devConnect = isDev
-    ? ` ${devServerUrl ? new URL(devServerUrl).origin : 'http://127.0.0.1:5173'} ws://127.0.0.1:* http://127.0.0.1:*`
-    : ''
-  // В dev-сборке Vite использует inline-скрипты и eval для HMR; в prod код только из бандла.
-  const scriptSrc = isDev ? "script-src 'self' 'unsafe-inline' 'unsafe-eval'" : "script-src 'self'"
-
-  const csp = [
-    "default-src 'self'",
-    scriptSrc,
-    "style-src 'self' 'unsafe-inline'",
-    `img-src 'self' data: blob: ${supabaseOrigin} ${storageOrigin} ${discordCdn}`,
-    `media-src 'self' blob: ${supabaseOrigin} ${storageOrigin}`,
-    `connect-src 'self'${devConnect}`,
-    "font-src 'self' data:",
-    "object-src 'none'",
-    "frame-src 'none'",
-    "worker-src 'self' blob:",
-    "base-uri 'none'",
-    "form-action 'none'"
-  ].join('; ')
+  const csp = buildRendererCsp(isDev, devServerUrl)
 
   const sess = session.defaultSession
 
@@ -1266,9 +1171,8 @@ let currentWin: BrowserWindow
 // на macOS клик по иконке в доке после закрытия всех окон вызывает 'activate' с
 // BrowserWindow.getAllWindows().length === 0, и createWindow() выполняется повторно.
 // Без этой защиты повторный ipcMain.handle('settings:get', ...) синхронно бросает
-// Error('Attempted to register a second handler for "settings:get"') — а так как
-// нигде в проекте не зарегистрирован process.on('uncaughtException'), это
-// необработанное исключение убивает весь main-процесс Electron целиком.
+// Error('Attempted to register a second handler for "settings:get"') и оставляет
+// main-процесс в недостоверном состоянии.
 function registerAppIpc(): void {
   if (appIpcInitialized) return
   appIpcInitialized = true
@@ -1291,6 +1195,7 @@ function registerAppIpc(): void {
 
   // ─── IPC: settings ───────────────────────────────────────────────────────
   ipcMain.handle('settings:get', () => loadSettings())
+  ipcMain.handle('settings:getDefaultVst3Path', () => getDefaultVst3Path())
 
   ipcMain.handle('settings:save', (event, settings: AppSettings) => {
     const blocked = rejectUntrustedSender(event, currentWin)
@@ -1333,12 +1238,7 @@ function registerAppIpc(): void {
       }))
     } catch (err) {
       console.error('[Supabase] plugins:list error:', err)
-      // Возвращаем mock-данные как fallback
-      return MOCK_PLUGINS.map((p) => ({
-        ...p,
-        installed: !!installed[p.id],
-        installDate: installed[p.id]
-      }))
+      throw new Error('Каталог временно недоступен.', { cause: err })
     }
   })
 
@@ -1370,14 +1270,13 @@ function registerAppIpc(): void {
     return withInstallLock('archive', pluginId, async () => {
       void sourceTab // UI hint only; security decisions use target.source from fetchInstallTarget().
       let quarantineFile = ''
-      let destFile = ''
       try {
         const target = await fetchInstallTarget(pluginId)
         const skipScan = isScanExemptSource(target.source)
         const state = await getState()
         const destDir = join(app.getPath('downloads'), 'PlugHub')
         mkdirSync(destDir, { recursive: true })
-        destFile = join(destDir, `${safeDownloadName(target.name || target.id, target.id)}.zip`)
+        const destFile = join(destDir, `${safeDownloadName(target.name || target.id, target.id)}.zip`)
 
         currentWin.webContents.send('install:progress', { pluginId, step: 'download', pct: 0 })
         const downloadTarget = skipScan
@@ -1529,21 +1428,21 @@ function registerAppIpc(): void {
         if (uploadId) currentWin.webContents.send('upload:progress', { uploadId, step, ...extra })
       }
 
-      const state = await getState()
-      if (!state.isOwner || !state.user) {
-        return { ok: false, error: 'Добавлять плагины в каталог может только админ.' }
-      }
-      if (!existsSync(filePath)) {
-        return { ok: false, error: 'Файл архива не найден.' }
-      }
-
-      const slug = slugify(meta.name)
-      const versionSlug = slugify(meta.version, 'version')
-      const ts = Date.now()
-      const pluginId = `${slug}-${ts}`
-      const archiveKey = `${pluginId}/${slug}-${versionSlug}.zip`
-
       try {
+        const state = await getState()
+        if (!state.isOwner || !state.user) {
+          throw new Error('Добавлять плагины в каталог может только админ.')
+        }
+        if (typeof filePath !== 'string' || !existsSync(filePath)) {
+          throw new Error('Файл архива не найден.')
+        }
+
+        const slug = slugify(meta.name)
+        const versionSlug = slugify(meta.version, 'version')
+        const ts = Date.now()
+        const pluginId = `${slug}-${ts}`
+        const archiveKey = `${pluginId}/${slug}-${versionSlug}.zip`
+
         sendProgress('validate')
         const archiveSize = await withTimeout(
           validateUploadContent('plugin', filePath),
@@ -1618,23 +1517,26 @@ function registerAppIpc(): void {
         if (uploadId) currentWin.webContents.send('upload:progress', { uploadId, step, ...extra })
       }
 
-      // Серверная проверка роли (defense-in-depth): даже если UI-блокировку обойдут,
-      // публиковать может только author. Дополнительно это закрыто RLS на стороне БД.
-      const state = await getState()
-      if (state.role !== 'author') {
-        return { ok: false, error: 'Только пользователи с ролью «author» могут публиковать плагины.' }
-      }
-
-      const uploadDir = join(app.getPath('userData'), 'uploads')
-      mkdirSync(uploadDir, { recursive: true })
-
-      const slug = slugify(meta.name)
-      // meta.version приходит из renderer как есть — без slugify тут можно было
-      // подсунуть '..'/'\' и вывести destZip за пределы uploadDir (path traversal).
-      const versionSlug = slugify(meta.version, 'version')
-      const destZip = join(uploadDir, `${slug}-${versionSlug}.zip`)
-
       try {
+        // Серверная проверка роли (defense-in-depth): даже если UI-блокировку обойдут,
+        // публиковать может только author. Дополнительно это закрыто RLS на стороне БД.
+        const state = await getState()
+        if (state.role !== 'author') {
+          throw new Error('Только пользователи с ролью «author» могут публиковать плагины.')
+        }
+        if (typeof filePath !== 'string' || !existsSync(filePath)) {
+          throw new Error('Файл архива не найден.')
+        }
+
+        const uploadDir = join(app.getPath('userData'), 'uploads')
+        mkdirSync(uploadDir, { recursive: true })
+
+        const slug = slugify(meta.name)
+        // meta.version приходит из renderer как есть — без slugify тут можно было
+        // подсунуть '..'/'\' и вывести destZip за пределы uploadDir (path traversal).
+        const versionSlug = slugify(meta.version, 'version')
+        const destZip = join(uploadDir, `${slug}-${versionSlug}.zip`)
+
         sendProgress('validate')
         await withTimeout(
           validateUploadContent('plugin', filePath),
@@ -1675,11 +1577,6 @@ function registerAppIpc(): void {
       if (error) throw error
 
       const rows = ((data ?? []) as DbCommunityPlugin[]).filter((p) => (p.kind ?? 'plugin') === 'plugin')
-      const state = await getState()
-      const likedIds = await likedCommunityIds(
-        rows.map((row) => row.id),
-        state.user?.id
-      )
       return rows.map((p) => ({
         id: p.id,
         name: p.name,
@@ -1694,8 +1591,6 @@ function registerAppIpc(): void {
         uploaderId: p.uploader_id ?? undefined,
         authorIsPremium: !!p.author_is_premium,
         downloads: p.downloads ?? 0,
-        likes: p.likes ?? 0,
-        likedByMe: likedIds.has(p.id),
         installed: !!installed[p.id],
         installDate: installed[p.id]
       }))
@@ -1722,24 +1617,25 @@ function registerAppIpc(): void {
         if (uploadId) currentWin.webContents.send('upload:progress', { uploadId, step, ...extra })
       }
 
-      const state = await getState()
-      if (state.status !== 'signedIn' || !state.user) {
-        return { ok: false, error: 'Войдите, чтобы загружать плагины в маркетплейс.' }
-      }
-      if (!existsSync(filePath)) {
-        return { ok: false, error: 'Файл архива не найден.' }
-      }
-      const tagResult = normalizeHashtags(meta.tags)
-      if (!tagResult.ok) {
-        return { ok: false, error: tagResult.error ?? 'Некорректные хештеги.' }
-      }
-
-      const uploaderId = state.user.id
-      const slug = slugify(meta.name)
-      const ts = Date.now()
-      const zipKey = `${uploaderId}/${slug}-${meta.version}-${ts}.zip`
-
       try {
+        const state = await getState()
+        if (state.status !== 'signedIn' || !state.user) {
+          throw new Error('Войдите, чтобы загружать плагины в маркетплейс.')
+        }
+        if (typeof filePath !== 'string' || !existsSync(filePath)) {
+          throw new Error('Файл архива не найден.')
+        }
+        const tagResult = normalizeHashtags(meta.tags)
+        if (!tagResult.ok) {
+          throw new Error(tagResult.error ?? 'Некорректные хештеги.')
+        }
+
+        const uploaderId = state.user.id
+        const slug = slugify(meta.name)
+        const versionSlug = slugify(meta.version, 'version')
+        const ts = Date.now()
+        const zipKey = `${uploaderId}/${slug}-${versionSlug}-${ts}.zip`
+
         sendProgress('validate')
         const archiveSize = await withTimeout(
           validateUploadContent('plugin', filePath),
@@ -1775,9 +1671,10 @@ function registerAppIpc(): void {
         }
 
         sendProgress('publish')
+        const author = await verifiedCommunityAuthor()
         await insertCommunityPlugin({
           name: meta.name,
-          author: state.user.displayName ?? state.user.email ?? 'Аноним',
+          author,
           version: meta.version,
           description: meta.description,
           category: meta.category,
@@ -1884,11 +1781,6 @@ function registerAppIpc(): void {
       if (error) throw error
 
       const rows = (data ?? []) as DbCommunityPlugin[]
-      const state = await getState()
-      const likedIds = await likedCommunityIds(
-        rows.map((row) => row.id),
-        state.user?.id
-      )
       return rows.map((p) => ({
         id: p.id,
         name: p.name,
@@ -1903,8 +1795,6 @@ function registerAppIpc(): void {
         uploaderId: p.uploader_id ?? undefined,
         authorIsPremium: !!p.author_is_premium,
         downloads: p.downloads ?? 0,
-        likes: p.likes ?? 0,
-        likedByMe: likedIds.has(p.id),
         price: p.price ?? undefined,
         paymentUrl: p.payment_url ?? undefined,
         previewWetUrl: p.preview_wet_url ?? undefined,
@@ -1940,91 +1830,91 @@ function registerAppIpc(): void {
         if (uploadId) currentWin.webContents.send('upload:progress', { uploadId, step, ...extra })
       }
 
-      const state = await getState()
-      if (state.status !== 'signedIn' || !state.user) {
-        return { ok: false, error: 'Войдите, чтобы загружать файлы.' }
-      }
-      if (!ASSET_KINDS.includes(kind as (typeof ASSET_KINDS)[number])) {
-        return { ok: false, error: 'Неизвестный тип контента.' }
-      }
-      if (!existsSync(filePath)) {
-        return { ok: false, error: 'Файл не найден.' }
-      }
-
-      const uploaderId = state.user.id
-      sendProgress('validate')
-      const fileSize = await withTimeout(
-        validateUploadContent(kind, filePath),
-        VALIDATE_UPLOAD_TIMEOUT_MS,
-        VALIDATE_TIMEOUT_MSG
-      )
-      assertUploadSizeLimit(fileSize)
-      const ext = extFromPath(filePath)
-      const tagResult = normalizeHashtags(meta.tags)
-      if (!tagResult.ok) {
-        return { ok: false, error: tagResult.error ?? 'Некорректные хештеги.' }
-      }
-      // Цена бита в центах: нужна для валидации диапазона у free-авторов и для БД.
-      let beatPriceCents: number | null = null
-      if (kind === 'beat') {
-        if (!meta.price?.trim()) {
-          return { ok: false, error: 'Для бита нужно указать цену.' }
-        }
-        if (!isSafeExternalPaymentUrl(meta.paymentUrl)) {
-          return { ok: false, error: 'Укажите HTTPS-ссылку Telegram: https://t.me/username' }
-        }
-        beatPriceCents = parsePriceToCents(meta.price)
-        if (beatPriceCents === null) {
-          return { ok: false, error: 'Не удалось распознать цену. Укажите сумму в долларах, напр. «10$».' }
-        }
-        // Free-авторы: цена строго $2–$15 (премиум — свободное ценообразование).
-        // Дублирует серверный триггер enforce_beat_rules (defense-in-depth).
-        if (!state.premium && (beatPriceCents < BEAT_PRICE_MIN_CENTS || beatPriceCents > BEAT_PRICE_MAX_CENTS)) {
-          return { ok: false, error: 'Цена бита должна быть от $2 до $15. Свободная цена — с премиумом.' }
-        }
-      }
-      // Пресеты: оба готовых аудиоклипа (с эффектами / без) обязательны — без них
-      // нечем показать живое A/B-сравнение в карточке.
-      if (kind === 'preset') {
-        if (!options?.previewWetPath || !options?.previewDryPath) {
-          return { ok: false, error: 'Для пресета нужны оба аудиоклипа: «с эффектами» и «без эффектов».' }
-        }
-        if (!existsSync(options.previewWetPath) || !existsSync(options.previewDryPath)) {
-          return { ok: false, error: 'Файл аудио-превью не найден.' }
-        }
-        validateAudioPreviewFile(options.previewWetPath)
-        validateAudioPreviewFile(options.previewDryPath)
-      }
-      const slug = slugify(meta.name, kind)
-      const ts = Date.now()
-      const previewBuffer = kind === 'beat' ? bufferFromIpc(options?.previewBuffer) : null
-      if (kind === 'beat') {
-        if (!previewBuffer) {
-          return { ok: false, error: 'Выберите 30-секундный фрагмент бита перед загрузкой.' }
-        }
-
-        const duration = wavDurationSec(previewBuffer)
-        if (duration === null) {
-          return { ok: false, error: 'Превью бита должно быть WAV-файлом.' }
-        }
-        if (duration < BEAT_PREVIEW_SECONDS - 0.25) {
-          return { ok: false, error: 'Превью бита должно быть ровно 30 секунд.' }
-        }
-        if (duration > BEAT_PREVIEW_SECONDS + 0.25) {
-          return { ok: false, error: 'Превью бита не может быть длиннее 30 секунд.' }
-        }
-      }
-
-      const uploadExt = previewBuffer ? 'wav' : ext
-      // Для бита в хранилище уходит только 30-секундное превью (уже в памяти, оно
-      // маленькое) — сам исходный файл, каким бы большим он ни был, стримим с диска,
-      // а не грузим целиком в память (см. STORAGE_UPLOAD_TIMEOUT_MS).
-      const uploadSource: UploadSource = previewBuffer ? { buffer: previewBuffer } : { filePath }
-      const uploadSize = previewBuffer ? previewBuffer.length : fileSize
-      const fileKey = `${kind}/${uploaderId}/${slug}-${ts}.${uploadExt}`
-      const uploadContentType = contentTypeForExt(uploadExt)
-
       try {
+        const state = await getState()
+        if (state.status !== 'signedIn' || !state.user) {
+          throw new Error('Войдите, чтобы загружать файлы.')
+        }
+        if (!ASSET_KINDS.includes(kind as (typeof ASSET_KINDS)[number])) {
+          throw new Error('Неизвестный тип контента.')
+        }
+        if (typeof filePath !== 'string' || !existsSync(filePath)) {
+          throw new Error('Файл не найден.')
+        }
+
+        const uploaderId = state.user.id
+        sendProgress('validate')
+        const fileSize = await withTimeout(
+          validateUploadContent(kind, filePath),
+          VALIDATE_UPLOAD_TIMEOUT_MS,
+          VALIDATE_TIMEOUT_MSG
+        )
+        assertUploadSizeLimit(fileSize)
+        const ext = extFromPath(filePath)
+        const tagResult = normalizeHashtags(meta.tags)
+        if (!tagResult.ok) {
+          throw new Error(tagResult.error ?? 'Некорректные хештеги.')
+        }
+        // Цена бита в центах: нужна для валидации диапазона у free-авторов и для БД.
+        let beatPriceCents: number | null = null
+        if (kind === 'beat') {
+          if (!meta.price?.trim()) {
+            throw new Error('Для бита нужно указать цену.')
+          }
+          if (!isSafeExternalPaymentUrl(meta.paymentUrl)) {
+            throw new Error('Укажите HTTPS-ссылку Telegram: https://t.me/username')
+          }
+          beatPriceCents = parsePriceToCents(meta.price)
+          if (beatPriceCents === null) {
+            throw new Error('Не удалось распознать цену. Укажите сумму в долларах, напр. «10$».')
+          }
+          // Free-авторы: цена строго $2–$15 (премиум — свободное ценообразование).
+          // Дублирует серверный триггер enforce_beat_rules (defense-in-depth).
+          if (!state.premium && (beatPriceCents < BEAT_PRICE_MIN_CENTS || beatPriceCents > BEAT_PRICE_MAX_CENTS)) {
+            throw new Error('Цена бита должна быть от $2 до $15. Свободная цена — с премиумом.')
+          }
+        }
+        // Пресеты: оба готовых аудиоклипа (с эффектами / без) обязательны — без них
+        // нечем показать живое A/B-сравнение в карточке.
+        if (kind === 'preset') {
+          if (!options?.previewWetPath || !options?.previewDryPath) {
+            throw new Error('Для пресета нужны оба аудиоклипа: «с эффектами» и «без эффектов».')
+          }
+          if (!existsSync(options.previewWetPath) || !existsSync(options.previewDryPath)) {
+            throw new Error('Файл аудио-превью не найден.')
+          }
+          validateAudioPreviewFile(options.previewWetPath)
+          validateAudioPreviewFile(options.previewDryPath)
+        }
+        const slug = slugify(meta.name, kind)
+        const ts = Date.now()
+        const previewBuffer = kind === 'beat' ? bufferFromIpc(options?.previewBuffer) : null
+        if (kind === 'beat') {
+          if (!previewBuffer) {
+            throw new Error('Выберите 30-секундный фрагмент бита перед загрузкой.')
+          }
+
+          const duration = wavDurationSec(previewBuffer)
+          if (duration === null) {
+            throw new Error('Превью бита должно быть WAV-файлом.')
+          }
+          if (duration < BEAT_PREVIEW_SECONDS - 0.25) {
+            throw new Error('Превью бита должно быть ровно 30 секунд.')
+          }
+          if (duration > BEAT_PREVIEW_SECONDS + 0.25) {
+            throw new Error('Превью бита не может быть длиннее 30 секунд.')
+          }
+        }
+
+        const uploadExt = previewBuffer ? 'wav' : ext
+        // Для бита в хранилище уходит только 30-секундное превью (уже в памяти, оно
+        // маленькое) — сам исходный файл, каким бы большим он ни был, стримим с диска,
+        // а не грузим целиком в память (см. STORAGE_UPLOAD_TIMEOUT_MS).
+        const uploadSource: UploadSource = previewBuffer ? { buffer: previewBuffer } : { filePath }
+        const uploadSize = previewBuffer ? previewBuffer.length : fileSize
+        const fileKey = `${kind}/${uploaderId}/${slug}-${ts}.${uploadExt}`
+        const uploadContentType = contentTypeForExt(uploadExt)
+
         sendProgress('upload')
         const filePresign = await withTimeout(
           presignUpload('community', fileKey, uploadContentType, uploadSize),
@@ -2076,9 +1966,10 @@ function registerAppIpc(): void {
         }
 
         sendProgress('publish')
+        const author = await verifiedCommunityAuthor()
         await insertCommunityPlugin({
           name: meta.name,
-          author: state.user.displayName ?? state.user.email ?? 'Аноним',
+          author,
           version: meta.version,
           description: meta.description,
           category: meta.category,
@@ -2089,9 +1980,9 @@ function registerAppIpc(): void {
           preview_dry_url: previewDryUrl,
           uploader_id: uploaderId,
           kind,
-          price: meta.price || null,
+          price: kind === 'beat' ? meta.price || null : null,
           price_cents: beatPriceCents,
-          payment_url: meta.paymentUrl || null
+          payment_url: kind === 'beat' ? meta.paymentUrl || null : null
         }, tagResult.tags)
 
         sendProgress('done')
@@ -2130,7 +2021,6 @@ function registerAppIpc(): void {
     // параллельной записи в тот же destFile.
     return withInstallLock('asset', id, async () => {
       let quarantineFile = ''
-      let destFile = ''
       try {
         const asset = await fetchCommunityContent(id)
         if ((asset.kind ?? 'plugin') === 'plugin') {
@@ -2161,7 +2051,7 @@ function registerAppIpc(): void {
         const destDir = join(app.getPath('downloads'), 'PlugHub')
         mkdirSync(destDir, { recursive: true })
         const fileName = contentDownloadName(asset)
-        destFile = join(destDir, fileName)
+        const destFile = join(destDir, fileName)
         // Путь строим из asset.id (проверенного значения из БД), а не из сырого IPC-параметра id —
         // сейчас это эквивалентно (колонка id имеет тип uuid), но не полагаемся на непроверенный ввод.
         quarantineFile = join(getQuarantineDir(), `asset-${asset.id}-${Date.now()}-${Math.random().toString(16).slice(2)}-${fileName}`)
@@ -2307,18 +2197,28 @@ function registerAppIpc(): void {
 
     const settingsPath = resolve(loadSettings().vst3Path)
     const target = resolve(String(p ?? ''))
-    if (target !== settingsPath && !isSubpath(settingsPath, target)) {
+    if (target !== settingsPath) {
       return 'Открывать можно только текущую папку VST3.'
+    }
+    try {
+      if (!existsSync(target) || !statSync(target).isDirectory()) {
+        return 'Папка VST3 не существует.'
+      }
+    } catch {
+      return 'Не удалось проверить папку VST3.'
     }
     return shell.openPath(target)
   })
 
-  // Открыть внешнюю ссылку (оплата) в браузере. Разрешаем только http(s).
+  // Renderer использует этот канал только для Telegram-ссылок оплаты.
   ipcMain.handle('shell:openExternal', (event, url: string) => {
     const blocked = rejectUntrustedSender(event, currentWin)
     if (blocked) return blocked
 
-    if (isHttpUrl(url)) shell.openExternal(url)
+    if (!isSafeExternalPaymentUrl(url)) {
+      return { ok: false, error: 'Разрешены только HTTPS-ссылки Telegram.' }
+    }
+    void shell.openExternal(url)
     return { ok: true }
   })
 }
@@ -2329,16 +2229,20 @@ function registerAppIpc(): void {
 // без этого необработанное исключение молча убивает весь main-процесс.
 process.on('uncaughtException', (err) => {
   console.error('[main] uncaughtException:', err)
+  // После необработанного исключения состояние main-процесса недостоверно.
+  // Завершаемся, чтобы ОС/пользователь могли запустить чистый экземпляр.
+  app.exit(1)
 })
 process.on('unhandledRejection', (reason) => {
   console.error('[main] unhandledRejection:', reason)
+  app.exit(1)
 })
 
 // ─── Реферальные ссылки (plughub://ref/<code>) ───────────────────────────────
 //
 // Регистрируем приложение обработчиком кастомного протокола: переход по ссылке
 // с сайта (web/public/referral.html) открывает уже установленный PlugHub и
-// активирует код так же, как ручной ввод (см. handleReferralDeepLink в referral.ts).
+// предзаполняет код; пользователь подтверждает активацию в разделе «Рефералы».
 // В dev-режиме (process.defaultApp === true, запуск через `electron .`) нужно явно
 // передать путь к электрону и скрипту — иначе ОС будет пытаться открывать ссылки
 // самим electron.exe без аргументов.

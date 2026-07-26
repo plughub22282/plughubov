@@ -1,6 +1,22 @@
 import { resolve } from 'path'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
+import { buildRendererCsp } from './src/shared/renderer-security'
+
+const packagedRendererCspPlugin = {
+  name: 'plughub-packaged-renderer-csp',
+  apply: 'build' as const,
+  transformIndexHtml() {
+    return [{
+      tag: 'meta',
+      attrs: {
+        'http-equiv': 'Content-Security-Policy',
+        content: buildRendererCsp(false)
+      },
+      injectTo: 'head-prepend' as const
+    }]
+  }
+}
 
 export default defineConfig({
   main: {
@@ -20,6 +36,8 @@ export default defineConfig({
         '@renderer': resolve('src/renderer/src')
       }
     },
-    plugins: [react()]
+    // file:// responses do not pass through Electron webRequest. Inject the same
+    // production CSP into the packaged HTML at build time.
+    plugins: [react(), packagedRendererCspPlugin]
   }
 })

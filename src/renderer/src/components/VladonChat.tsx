@@ -134,6 +134,12 @@ export default function VladonChat({
     streamRef.current = null
   }
 
+  const cancelActiveStream = () => {
+    const requestId = streamRef.current?.requestId
+    if (requestId) void window.api.ai.cancel(requestId)
+    stopStream()
+  }
+
   const tick = () => {
     const s = streamRef.current
     if (!s) return
@@ -166,7 +172,7 @@ export default function VladonChat({
       plugins.forEach((p) => map.set(p.id, p))
       community.forEach((p) => map.set(p.id, p))
       setCatalog(map)
-    })
+    }).catch(() => setCatalog(new Map()))
 
     const unsub = window.api.onInstallProgress((p) => {
       setProgressMap((prev) => ({ ...prev, [p.pluginId]: p }))
@@ -229,7 +235,7 @@ export default function VladonChat({
       unsubChunk()
       unsubDone()
       unsubError()
-      stopStream()
+      cancelActiveStream()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -326,7 +332,7 @@ export default function VladonChat({
   }
 
   const resetChat = () => {
-    stopStream()
+    cancelActiveStream()
     stickToBottomRef.current = true
     setMessages([])
     setError(null)

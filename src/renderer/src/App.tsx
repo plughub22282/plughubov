@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import Home from './components/Home'
 import Catalog from './components/Catalog'
 import Vladon from './components/Vladon'
@@ -215,7 +215,8 @@ export default function App(): React.ReactElement {
   const { current: playerTrack } = usePlayer()
   const [tab, setTab] = useState<Tab>('home')
   const [searchFocused, setSearchFocused] = useState(false)
-  const [referralDeepLinkMsg, setReferralDeepLinkMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
+  const [referralDeepLinkCode, setReferralDeepLinkCode] = useState<string | null>(null)
+  const consumeReferralDeepLinkCode = useCallback(() => setReferralDeepLinkCode(null), [])
   const [showTour, setShowTour] = useState(false)
   const [streakModalOpen, setStreakModalOpen] = useState(false)
 
@@ -223,23 +224,16 @@ export default function App(): React.ReactElement {
     window.api.getSettings().then((s) => applyTheme(s.theme ?? 'carbon'))
   }, [])
 
-  // Реферальная ссылка (plughub://ref/<code>) — main обрабатывает клик по ссылке сам
-  // (заявка активируется до/сразу после входа) и присылает результат сюда. Подписка на
-  // событие покрывает уже запущенное приложение; consumeDeepLinkResult() на маунте —
-  // холодный старт, когда ссылка могла быть обработана раньше, чем мы успели подписаться.
+  // Реферальная ссылка только открывает вкладку и предзаполняет код. Необратимая
+  // активация происходит после явного подтверждения пользователем.
   useEffect(() => {
-    const applyResult = (res: { ok: boolean; error?: string; code: string }) => {
+    const applyRequest = (request: { code: string }) => {
       setTab('referral')
-      setReferralDeepLinkMsg({
-        kind: res.ok ? 'ok' : 'err',
-        text: res.ok
-          ? t('referral.deepLinkClaimed', { code: res.code })
-          : (res.error ?? t('premium.error'))
-      })
+      setReferralDeepLinkCode(request.code)
     }
-    window.api.referral.consumeDeepLinkResult().then((res) => { if (res) applyResult(res) })
-    return window.api.referral.onDeepLinkResult(applyResult)
-  }, [t])
+    window.api.referral.consumeDeepLinkRequest().then((request) => { if (request) applyRequest(request) })
+    return window.api.referral.onDeepLinkRequest(applyRequest)
+  }, [])
 
   // Сбрасываем поиск при переходе между разделами
   useEffect(() => {
@@ -303,7 +297,9 @@ export default function App(): React.ReactElement {
   // Если активная вкладка стала недоступной (например, сменилась роль) — возвращаемся на главную.
   // Зависим от примитивов, а не от заново создаваемого массива, чтобы эффект не гонялся каждый рендер.
   useEffect(() => {
-    if (!allTabIds.includes(tab)) setTab('home')
+    if (!allTabIds.includes(tab)) {
+      queueMicrotask(() => setTab((current) => (allTabIds.includes(current) ? current : 'home')))
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, isAuthor, isOwner])
 
@@ -330,7 +326,9 @@ export default function App(): React.ReactElement {
   useEffect(() => {
     const activeSection = sections.find((s) => s.items.some((i) => i.id === tab))
     if (activeSection && collapsedSections[activeSection.key]) {
-      setCollapsedSections((prev) => ({ ...prev, [activeSection.key]: false }))
+      queueMicrotask(() => {
+        setCollapsedSections((prev) => ({ ...prev, [activeSection.key]: false }))
+      })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab])
@@ -634,8 +632,8 @@ export default function App(): React.ReactElement {
             {tab === 'premium'     && <PremiumPage />}
             {tab === 'referral'    && (
               <ReferralPage
-                externalMessage={referralDeepLinkMsg}
-                onExternalMessageConsumed={() => setReferralDeepLinkMsg(null)}
+                externalCode={referralDeepLinkCode}
+                onExternalCodeConsumed={consumeReferralDeepLinkCode}
               />
             )}
             {tab === 'settings'    && <Settings />}
@@ -698,6 +696,7 @@ declare global {
           messages: { role: 'system' | 'user' | 'assistant'; content: string }[],
           isPremium?: boolean
         ) => Promise<import('./types').AiSendResult>
+        cancel: (requestId: string) => Promise<{ ok: boolean; error?: string }>
         onChunk: (cb: (e: import('./types').AiChunkEvent) => void) => () => void
         onDone: (cb: (e: import('./types').AiDoneEvent) => void) => () => void
         onError: (cb: (e: import('./types').AiErrorEvent) => void) => () => void
@@ -707,14 +706,15 @@ declare global {
         stats: () => Promise<import('./types').ReferralStats>
         claim: (code: string) => Promise<import('./types').ReferralActionResult>
         redeem: () => Promise<import('./types').ReferralRedeemResult>
-        onDeepLinkResult: (cb: (result: import('./types').ReferralDeepLinkResult) => void) => () => void
-        consumeDeepLinkResult: () => Promise<import('./types').ReferralDeepLinkResult | null>
+        onDeepLinkRequest: (cb: (request: import('./types').ReferralDeepLinkRequest) => void) => () => void
+        consumeDeepLinkRequest: () => Promise<import('./types').ReferralDeepLinkRequest | null>
       }
       streak: {
         touch: () => Promise<import('./types').StreakTouchResult>
         claim: (choice: import('./types').StreakRewardChoice) => Promise<import('./types').StreakClaimResult>
       }
       getSettings: () => Promise<import('./types').AppSettings>
+      getDefaultVst3Path: () => Promise<string>
       saveSettings: (s: import('./types').AppSettings) => Promise<{ ok: boolean }>
       taste: {
         record: (input: import('./types').TasteRecordInput) => Promise<{ ok: boolean }>

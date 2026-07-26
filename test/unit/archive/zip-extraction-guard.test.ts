@@ -63,12 +63,12 @@ describe('makeZipExtractionGuard — базовое поведение', () => {
     expect(() => guard(entry('bundle/', MAX_SINGLE_FILE_BYTES + 1))).not.toThrow()
   })
 
-  it('директории не расходуют лимиты', () => {
+  it('директории расходуют общий лимит записей', () => {
     const guard = makeZipExtractionGuard()
-    for (let index = 0; index <= MAX_EXTRACTED_FILES; index++) {
+    for (let index = 0; index < MAX_EXTRACTED_FILES; index++) {
       guard(entry(`directory-${index}/`, MAX_SINGLE_FILE_BYTES + 1))
     }
-    expect(() => guard(entry('first-file.bin', 1))).not.toThrow()
+    expectExactError(() => guard(entry('first-file.bin', 1)), TOO_MANY_MESSAGE)
   })
 })
 
@@ -202,12 +202,10 @@ describe('makeZipExtractionGuard — лимит количества файло�
     expectExactError(() => guard(entry('one-too-many.bin', 0)), TOO_MANY_MESSAGE)
   })
 
-  it('директории не влияют на границу количества', () => {
+  it('директории учитываются на границе количества', () => {
     const guard = makeZipExtractionGuard()
     addFiles(guard, MAX_EXTRACTED_FILES - 1)
     guard(entry('before-boundary/', 0))
-    expect(() => guard(entry('at-boundary.bin', 0))).not.toThrow()
-    guard(entry('after-boundary/', 0))
     expectExactError(() => guard(entry('over-boundary.bin', 0)), TOO_MANY_MESSAGE)
   })
 })

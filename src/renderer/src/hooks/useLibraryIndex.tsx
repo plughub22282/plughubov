@@ -10,7 +10,6 @@ export interface LibraryItem {
   category: string
   iconUrl?: string
   downloads?: number
-  likes?: number
   uploaderId?: string
   authorIsPremium?: boolean
   /** Если задан — элемент можно проиграть в глобальном мини-плеере ("В тренде"). */
@@ -58,7 +57,6 @@ function fromCommunity(p: CommunityPlugin, tab: Tab, kind: AssetKind): LibraryIt
   return {
     ...fromPlugin(p, tab),
     downloads: p.downloads,
-    likes: p.likes,
     uploaderId: p.uploaderId,
     previewUrl: previewUrlFor(p, kind)
   }

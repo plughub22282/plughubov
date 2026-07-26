@@ -64,8 +64,6 @@ export interface StudioRestoreResult {
 export interface CommunityPlugin extends Plugin {
   uploaderId?: string
   downloads?: number
-  likes?: number
-  likedByMe?: boolean
   /** Цена для платного контента (битов), напр. «20$». Пусто — бесплатно. */
   price?: string
   /** Telegram владельца бита (https://t.me/...) — покупатель пишет ему для оплаты. */
@@ -166,8 +164,8 @@ export interface ReferralActionResult {
   error?: string
 }
 
-/** Результат обработки реферальной ссылки (plughub://ref/<code>). */
-export interface ReferralDeepLinkResult extends ReferralActionResult {
+/** Запрос на предзаполнение кода из реферальной ссылки (без автоматической активации). */
+export interface ReferralDeepLinkRequest {
   code: string
 }
 

@@ -388,7 +388,6 @@ function UploadModal({ config, premium, onClose, onUploaded, notify }: {
   const playbackPct = previewPlaying ? (previewElapsed / BEAT_PREVIEW_SECONDS) * 100 : 0
   const beatPreviewReady = !config.isPaid || (
     beatStatus === 'ready' &&
-    !!audioBufferRef.current &&
     beatDuration >= BEAT_PREVIEW_SECONDS
   )
   const isValid =
@@ -411,61 +410,64 @@ function UploadModal({ config, premium, onClose, onUploaded, notify }: {
   useEffect(() => {
     if (!config.isPaid) return
 
-    if (previewAudioRef.current) {
-      previewAudioRef.current.pause()
-      previewAudioRef.current = null
-      setPreviewPlaying(false)
-    }
-    if (previewUrlRef.current) {
-      URL.revokeObjectURL(previewUrlRef.current)
-      previewUrlRef.current = null
-    }
-
-    audioBufferRef.current = null
-    setBeatDuration(0)
-    setPreviewStart(0)
-    setWaveformPeaks([])
-    setPreviewElapsed(0)
-    setBeatError('')
-
-    if (!filePath) {
-      setBeatStatus('idle')
-      return
-    }
-
     let canceled = false
-    setBeatStatus('loading')
 
-    window.api.readAudioFile(filePath)
-      .then(async (data) => {
-        const audioContext = createAudioContext(t('asset.webAudioUnavailable'))
-        try {
-          const decoded = await audioContext.decodeAudioData(data.slice(0))
+    queueMicrotask(() => {
+      if (canceled) return
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause()
+        previewAudioRef.current = null
+        setPreviewPlaying(false)
+      }
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current)
+        previewUrlRef.current = null
+      }
+
+      audioBufferRef.current = null
+      setBeatDuration(0)
+      setPreviewStart(0)
+      setWaveformPeaks([])
+      setPreviewElapsed(0)
+      setBeatError('')
+
+      if (!filePath) {
+        setBeatStatus('idle')
+        return
+      }
+
+      setBeatStatus('loading')
+      window.api.readAudioFile(filePath)
+        .then(async (data) => {
+          const audioContext = createAudioContext(t('asset.webAudioUnavailable'))
+          try {
+            const decoded = await audioContext.decodeAudioData(data.slice(0))
+            if (canceled) return
+
+            audioBufferRef.current = decoded
+            setBeatDuration(decoded.duration)
+            setWaveformPeaks(buildWaveformPeaks(decoded))
+            setPreviewStart(
+              decoded.duration >= BEAT_PREVIEW_SECONDS
+                ? findHighEnergyPreviewStart(decoded)
+                : 0
+            )
+            setBeatStatus(decoded.duration >= BEAT_PREVIEW_SECONDS ? 'ready' : 'error')
+            setBeatError(
+              decoded.duration >= BEAT_PREVIEW_SECONDS
+                ? ''
+                : t('asset.beatTooShort')
+            )
+          } finally {
+            void audioContext.close()
+          }
+        })
+        .catch((err) => {
           if (canceled) return
-
-          audioBufferRef.current = decoded
-          setBeatDuration(decoded.duration)
-          setWaveformPeaks(buildWaveformPeaks(decoded))
-          setPreviewStart(
-            decoded.duration >= BEAT_PREVIEW_SECONDS
-              ? findHighEnergyPreviewStart(decoded)
-              : 0
-          )
-          setBeatStatus(decoded.duration >= BEAT_PREVIEW_SECONDS ? 'ready' : 'error')
-          setBeatError(
-            decoded.duration >= BEAT_PREVIEW_SECONDS
-              ? ''
-              : t('asset.beatTooShort')
-          )
-        } finally {
-          void audioContext.close()
-        }
-      })
-      .catch((err) => {
-        if (canceled) return
-        setBeatStatus('error')
-        setBeatError(t('asset.readAudioError', { error: String(err instanceof Error ? err.message : err) }))
-      })
+          setBeatStatus('error')
+          setBeatError(t('asset.readAudioError', { error: String(err instanceof Error ? err.message : err) }))
+        })
+    })
 
     return () => { canceled = true }
   }, [config.isPaid, filePath, t])
@@ -1075,9 +1077,11 @@ export default function AssetMarket({ kind }: { kind: AssetKind }) {
   }, [kind])
 
   useEffect(() => {
-    setSearch('')
-    setCategory(ALL_CATEGORY)
-    fetchAssets()
+    queueMicrotask(() => {
+      setSearch('')
+      setCategory(ALL_CATEGORY)
+      void fetchAssets()
+    })
     window.api.auth.getState().then((s) => {
       setUserId(s.user?.id ?? null)
       setIsOwner(!!s.isOwner)
@@ -1098,7 +1102,7 @@ export default function AssetMarket({ kind }: { kind: AssetKind }) {
       }
     })
     return unsub
-  }, [fetchAssets])
+  }, [fetchAssets, setSearch])
 
   // Биты теперь может выкладывать любой вошедший юзер. Ограничения для free
   // (3 бита/мес, цена $2–$15) навешивает бэкенд; в форме — подсказка по цене.
@@ -1194,7 +1198,17 @@ export default function AssetMarket({ kind }: { kind: AssetKind }) {
       notify(ok === 1 ? 'Файл добавлен!' : `Добавлено файлов: ${ok}`, 'success')
       fetchAssets()
     }
-  }, [acceptExts, config, kind, userId, notify, fetchAssets])
+  }, [
+    acceptExts,
+    config,
+    fetchAssets,
+    kind,
+    notify,
+    requiresFullForm,
+    resetQuick,
+    startQuick,
+    userId
+  ])
 
   const filtered = assets.filter((a) => {
     const q = search.toLowerCase()

@@ -41,14 +41,14 @@ function IconLink(): React.ReactElement {
 }
 
 export interface ReferralProgramProps {
-  /** Результат авто-активации по ссылке-приглашению (см. App.tsx) — показывается один раз. */
-  externalMessage?: { kind: 'ok' | 'err'; text: string } | null
-  onExternalMessageConsumed?: () => void
+  /** Код из deep-link: только предзаполняется, пока пользователь не нажмёт «Активировать». */
+  externalCode?: string | null
+  onExternalCodeConsumed?: () => void
 }
 
 export default function ReferralProgram({
-  externalMessage,
-  onExternalMessageConsumed
+  externalCode,
+  onExternalCodeConsumed
 }: ReferralProgramProps = {}): React.ReactElement | null {
   const { t } = useI18n()
   const [signedIn, setSignedIn] = useState(false)
@@ -80,31 +80,32 @@ export default function ReferralProgram({
     })
   }, [load])
 
-  // Результат авто-активации по ссылке (App.tsx переключает сюда вкладку и передаёт его
-  // пропом) — показываем в уже существующем блоке message и обновляем статистику.
+  // Deep-link только предзаполняет форму: referred_by не меняется без явного клика.
   useEffect(() => {
-    if (!externalMessage) return
-    setMessage(externalMessage)
-    load()
-    onExternalMessageConsumed?.()
-    // onExternalMessageConsumed сознательно не в зависимостях: он пересоздаётся в App.tsx
-    // на каждый рендер, а нам нужно сработать ровно один раз на каждое новое сообщение.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [externalMessage, load])
+    if (!externalCode) return
+    let active = true
+    queueMicrotask(() => {
+      if (!active) return
+      setCode(externalCode.toUpperCase())
+      setMessage({ kind: 'ok', text: t('referral.deepLinkConfirm', { code: externalCode }) })
+      onExternalCodeConsumed?.()
+    })
+    return () => { active = false }
+  }, [externalCode, onExternalCodeConsumed, t])
 
   const copyCode = useCallback(() => {
     if (!stats?.code) return
     navigator.clipboard.writeText(stats.code)
     setCopied(true)
     window.setTimeout(() => setCopied(false), 1800)
-  }, [stats?.code])
+  }, [stats])
 
   const copyLink = useCallback(() => {
     if (!stats?.inviteLink) return
     navigator.clipboard.writeText(stats.inviteLink)
     setLinkCopied(true)
     window.setTimeout(() => setLinkCopied(false), 1800)
-  }, [stats?.inviteLink])
+  }, [stats])
 
   const claim = useCallback(async () => {
     const value = code.trim()

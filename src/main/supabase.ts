@@ -62,7 +62,6 @@ export interface DbCommunityPlugin {
   tags?: string[] | null
   uploader_id?: string | null
   downloads?: number
-  likes?: number
   created_at?: string
   /** Тип контента: 'plugin' (по умолчанию) | 'flp' | 'template' | 'loop' | 'drumkit' | 'beat'. */
   kind?: string | null
