@@ -20,7 +20,6 @@
   "dependencies": {
     "@supabase/supabase-js": "^2.108.2",
     "extract-zip": "^2.0.1",
-    "lucide-react": "^1.23.0",
     "ws": "^8.21.0",
     "yauzl": "^2.10.0"
   },

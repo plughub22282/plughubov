@@ -37,8 +37,8 @@ describe('CSP собранного renderer', () => {
       expect.stringMatching(/^UploadPlugin-.*\.js$/),
       expect.stringMatching(/^AdminCatalogUpload-.*\.js$/),
       expect.stringMatching(/^KeyManager-.*\.js$/),
-      expect.stringMatching(/^vendor-react-.*\.js$/),
-      expect.stringMatching(/^vendor-icons-.*\.js$/)
+      expect.stringMatching(/^vendor-react-.*\.js$/)
     ]))
+    expect(files.some((file) => /^vendor-icons-.*\.js$/.test(file))).toBe(false)
   })
 })

@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { Download, Gift, Music, X } from 'lucide-react'
+import { Download, Gift, Music, X } from './InlineIcons'
 import { useI18n } from '../i18n'
 import { useEscapeToClose } from '../hooks/useEscapeToClose'
 import type { StreakRewardChoice, StreakRewardStage } from '../types'

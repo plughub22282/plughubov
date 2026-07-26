@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { Pause, Play, Volume1, Volume2, VolumeX, X } from 'lucide-react'
+import { Pause, Play, Volume1, Volume2, VolumeX, X } from './InlineIcons'
 import { useI18n } from '../i18n'
 import { useTaste } from '../hooks/useTaste'
 import { stopAnyPreview, registerActivePreview } from './previewPlayback'
