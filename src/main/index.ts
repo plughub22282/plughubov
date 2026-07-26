@@ -12,7 +12,6 @@ import { join, relative, resolve, isAbsolute } from 'path'
 import {
   existsSync,
   mkdirSync,
-  readFileSync,
   copyFileSync,
   readdirSync,
   lstatSync,
@@ -22,6 +21,7 @@ import {
 } from 'fs'
 import { platform, homedir, tmpdir } from 'os'
 import { pathToFileURL } from 'url'
+import { readFile } from 'node:fs/promises'
 import extractZip from 'extract-zip'
 import { supabase } from './supabase'
 import type { DbPlugin, DbCommunityPlugin } from './supabase'
@@ -58,6 +58,8 @@ import {
 } from './content-pagination'
 import { createKeyedAsyncCache } from './keyed-async-cache'
 import { createCachedJsonFile, type CachedJsonFile } from './cached-json-file'
+import { readFilePrefix } from './file-prefix'
+import { isAudioBuffer, wavDurationSec } from './audio-format'
 import { makeZipExtractionGuard } from './archive/zip-extraction-guard'
 import {
   extFromPath,
@@ -427,6 +429,7 @@ const EXTRACT_TIMEOUT_MSG = 'Распаковка архива не уложил
 const AUDIO_FILE_EXTS = new Set(['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac'])
 const IMAGE_FILE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp'])
 const BEAT_PREVIEW_SECONDS = 30
+const AUDIO_FORMAT_PREFIX_BYTES = 64 * 1024
 const RAR4_MAGIC = '526172211a0700'
 const RAR5_MAGIC = '526172211a070100'
 
@@ -517,11 +520,11 @@ function validateIconFile(iconPath: string): { size: number; ext: string } {
 
 // Для пресетов: превью-клипы «с эффектами» / «без эффектов» — те же ограничения,
 // что и на аудио для лупов/битов, но isAudioBuffer (в частности wavDurationSec)
-// разбирает fmt-чанк WAV, которого может не быть в первых 12 байтах магии — поэтому
-// читаем файл целиком, как в audio:readFile, а не только заголовок.
-function validateAudioPreviewFile(filePath: string): { size: number; ext: string } {
+// разбирает fmt-чанк WAV, которого может не быть в первых 12 байтах магии. Ограниченного
+// префикса достаточно для метаданных формата, а полный аудиофайл в память main не загружается.
+async function validateAudioPreviewFile(filePath: string): Promise<{ size: number; ext: string }> {
   const result = validateUploadedFile(filePath, AUDIO_FILE_EXTS)
-  if (!isAudioBuffer(result.ext, readFileSync(filePath))) {
+  if (!isAudioBuffer(result.ext, await readFilePrefix(filePath, AUDIO_FORMAT_PREFIX_BYTES))) {
     throw new Error('Аудио-превью должно быть настоящим аудиофайлом.')
   }
   return result
@@ -529,19 +532,6 @@ function validateAudioPreviewFile(filePath: string): { size: number; ext: string
 
 function isFlpBuffer(buffer: Buffer): boolean {
   return buffer.length > 12 && buffer.toString('ascii', 0, 4) === 'FLhd'
-}
-
-function isAudioBuffer(ext: string, buffer: Buffer): boolean {
-  if (buffer.length < 8) return false
-  if (ext === 'wav') return wavDurationSec(buffer) !== null
-  if (ext === 'mp3') {
-    return buffer.toString('ascii', 0, 3) === 'ID3' || (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0)
-  }
-  if (ext === 'flac') return buffer.toString('ascii', 0, 4) === 'fLaC'
-  if (ext === 'ogg') return buffer.toString('ascii', 0, 4) === 'OggS'
-  if (ext === 'm4a') return buffer.toString('ascii', 4, 8) === 'ftyp'
-  if (ext === 'aac') return buffer[0] === 0xff && (buffer[1] & 0xf0) === 0xf0
-  return false
 }
 
 // .vstpreset (VST3) начинается с ASCII-магии «VST3»; .fxp (VST2 preset) — с чанк-ID «CcnK».
@@ -553,8 +543,8 @@ function isFxpMagic(buffer: Buffer): boolean {
   return buffer.length >= 4 && buffer.toString('ascii', 0, 4) === 'CcnK'
 }
 
-function assertDirectUploadContent(kind: string, ext: string, filePath: string): void {
-  const buffer = readFileSync(filePath)
+async function assertDirectUploadContent(kind: string, ext: string, filePath: string): Promise<void> {
+  const buffer = await readFilePrefix(filePath, AUDIO_FORMAT_PREFIX_BYTES)
   if ((kind === 'flp' || kind === 'template') && ext === 'flp' && isFlpBuffer(buffer)) return
   if ((kind === 'loop' || kind === 'drumkit' || kind === 'beat') && AUDIO_FILE_EXTS.has(ext) && isAudioBuffer(ext, buffer)) return
   if (kind === 'preset' && ext === 'vstpreset' && isVstPresetMagic(buffer)) return
@@ -623,7 +613,7 @@ async function validateUploadContent(kind: string, filePath: string): Promise<nu
   if (ext === 'zip') {
     await assertZipUploadContent(kind, filePath)
   } else {
-    assertDirectUploadContent(kind, ext, filePath)
+    await assertDirectUploadContent(kind, ext, filePath)
   }
   return size
 }
@@ -654,35 +644,6 @@ function slugify(value: string, fallback = 'plugin'): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/(^-|-$)/g, '') || fallback
-}
-
-function wavDurationSec(buffer: Buffer): number | null {
-  if (buffer.length < 44) return null
-  if (buffer.toString('ascii', 0, 4) !== 'RIFF' || buffer.toString('ascii', 8, 12) !== 'WAVE') {
-    return null
-  }
-
-  let offset = 12
-  let byteRate = 0
-  let dataSize = 0
-
-  while (offset + 8 <= buffer.length) {
-    const chunkId = buffer.toString('ascii', offset, offset + 4)
-    const chunkSize = buffer.readUInt32LE(offset + 4)
-    const dataOffset = offset + 8
-
-    if (chunkId === 'fmt ' && chunkSize >= 16 && dataOffset + 16 <= buffer.length) {
-      byteRate = buffer.readUInt32LE(dataOffset + 8)
-    } else if (chunkId === 'data') {
-      dataSize = Math.min(chunkSize, buffer.length - dataOffset)
-      break
-    }
-
-    offset = dataOffset + chunkSize + (chunkSize % 2)
-  }
-
-  if (!byteRate || !dataSize) return null
-  return dataSize / byteRate
 }
 
 // ─── Download helper ──────────────────────────────────────────────────────────
@@ -2080,8 +2041,8 @@ function registerAppIpc(): void {
           if (!existsSync(options.previewWetPath) || !existsSync(options.previewDryPath)) {
             throw new Error('Файл аудио-превью не найден.')
           }
-          validateAudioPreviewFile(options.previewWetPath)
-          validateAudioPreviewFile(options.previewDryPath)
+          await validateAudioPreviewFile(options.previewWetPath)
+          await validateAudioPreviewFile(options.previewDryPath)
         }
         const slug = slugify(meta.name, kind)
         const ts = Date.now()
@@ -2141,8 +2102,8 @@ function registerAppIpc(): void {
         let previewWetUrl: string | undefined
         let previewDryUrl: string | undefined
         if (kind === 'preset' && options?.previewWetPath && options?.previewDryPath) {
-          const { ext: wetExt } = validateAudioPreviewFile(options.previewWetPath)
-          const { ext: dryExt } = validateAudioPreviewFile(options.previewDryPath)
+          const { ext: wetExt } = await validateAudioPreviewFile(options.previewWetPath)
+          const { ext: dryExt } = await validateAudioPreviewFile(options.previewDryPath)
           const wetKey = `${kind}/${uploaderId}/${slug}-${ts}-wet.${wetExt}`
           const dryKey = `${kind}/${uploaderId}/${slug}-${ts}-dry.${dryExt}`
           const wetPresign = await withTimeout(
@@ -2326,12 +2287,15 @@ function registerAppIpc(): void {
     }
 
     const { ext } = validateUploadedFile(filePath, AUDIO_FILE_EXTS)
-    const data = readFileSync(filePath)
+    const data = await readFile(filePath)
     if (!isAudioBuffer(ext, data)) {
       throw new Error('Файл не является настоящим аудио-файлом.')
     }
 
-    return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)
+    const end = data.byteOffset + data.byteLength
+    return data.byteOffset === 0 && end === data.buffer.byteLength
+      ? data.buffer
+      : data.buffer.slice(data.byteOffset, end)
   })
 
   // ─── IPC: премиум-ключи (только владелец) ─────────────────────────────────
