@@ -6,6 +6,7 @@ import { ipcMain, BrowserWindow } from 'electron'
 import { supabase } from './supabase'
 import { rejectUntrustedSender } from './ipc-security'
 import { toSafeError } from './errors'
+import { buildReferralInviteLink } from './referral-link'
 
 const execFileAsync = promisify(execFile)
 
@@ -149,11 +150,10 @@ export interface ReferralRedeemResult {
 const REFERRALS_PER_REWARD = 5
 const REWARD_DAYS = 14
 
-// TODO: заменить на реальный домен после деплоя web/ (см. web/README.md).
-// Используется только для сборки ссылки-приглашения (SITE_URL + /r/<code>) —
-// сама активация не зависит от домена, страница на сайте лишь показывает код
-// и предлагает открыть приложение по ссылке plughub://ref/<code>.
-const SITE_URL = 'https://plughub.app'
+// Ссылка появляется только при явной настройке домена в сборке. Реферальный код,
+// ручная активация и plughub://ref/<code> от наличия сайта не зависят.
+const REFERRAL_SITE_URL =
+  (import.meta as { env?: { MAIN_VITE_SITE_URL?: string } }).env?.MAIN_VITE_SITE_URL
 
 function rpcRow<T>(data: unknown): T | undefined {
   return (Array.isArray(data) ? data[0] : data) as T | undefined
@@ -181,7 +181,7 @@ export async function getReferralStats(): Promise<ReferralStats> {
     return {
       ok: true,
       code: row?.referral_code,
-      inviteLink: row?.referral_code ? `${SITE_URL}/r/${row.referral_code}` : undefined,
+      inviteLink: buildReferralInviteLink(REFERRAL_SITE_URL, row?.referral_code),
       invited: row?.invited ?? 0,
       qualified: row?.qualified ?? 0,
       rewardsGranted: row?.rewards_granted ?? 0,
