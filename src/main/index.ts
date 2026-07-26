@@ -13,7 +13,6 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  writeFileSync,
   copyFileSync,
   readdirSync,
   lstatSync,
@@ -58,6 +57,7 @@ import {
   type ContentCursor
 } from './content-pagination'
 import { createKeyedAsyncCache } from './keyed-async-cache'
+import { createCachedJsonFile, type CachedJsonFile } from './cached-json-file'
 import { makeZipExtractionGuard } from './archive/zip-extraction-guard'
 import {
   extFromPath,
@@ -204,26 +204,37 @@ function isSubpath(parent: string, child: string): boolean {
 
 // ─── Settings helpers ─────────────────────────────────────────────────────────
 
-function loadSettings(): AppSettings {
-  const defaults: AppSettings = {
+function defaultSettings(): AppSettings {
+  return {
     vst3Path: getDefaultVst3Path(),
     autoUpdate: true,
     checkUpdateOnStart: true,
     theme: 'carbon',
     language: 'ru'
   }
-  try {
-    const raw = readFileSync(getSettingsPath(), 'utf-8')
-    const saved = JSON.parse(raw) as Partial<AppSettings>
-    if (isLegacyGlobalVst3Path(saved.vst3Path)) saved.vst3Path = defaults.vst3Path
-    return { ...defaults, ...saved }
-  } catch {
-    return defaults
-  }
 }
 
-function saveSettings(settings: AppSettings): void {
-  writeFileSync(getSettingsPath(), JSON.stringify(settings, null, 2), 'utf-8')
+function normalizeSettings(value: unknown): AppSettings {
+  const defaults = defaultSettings()
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return defaults
+  const saved = { ...(value as Partial<AppSettings>) }
+  if (isLegacyGlobalVst3Path(saved.vst3Path)) saved.vst3Path = defaults.vst3Path
+  return { ...defaults, ...saved }
+}
+
+let settingsFile: CachedJsonFile<AppSettings> | null = null
+
+function getSettingsFile(): CachedJsonFile<AppSettings> {
+  settingsFile ??= createCachedJsonFile(getSettingsPath(), defaultSettings, normalizeSettings)
+  return settingsFile
+}
+
+function loadSettings(): Promise<AppSettings> {
+  return getSettingsFile().read()
+}
+
+function saveSettings(settings: AppSettings): Promise<void> {
+  return getSettingsFile().write(settings)
 }
 
 /**
@@ -267,19 +278,26 @@ function isValidVst3Path(p: unknown): p is string {
 
 // ─── Installed plugins DB ─────────────────────────────────────────────────────
 
-function loadInstalled(): Record<string, string> {
-  try {
-    const raw = readFileSync(getInstalledDbPath(), 'utf-8')
-    return JSON.parse(raw)
-  } catch {
-    return {}
-  }
+function normalizeInstalled(value: unknown): Record<string, string> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  return Object.fromEntries(
+    Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+  )
 }
 
-function markInstalled(pluginId: string, date: string): void {
-  const db = loadInstalled()
-  db[pluginId] = date
-  writeFileSync(getInstalledDbPath(), JSON.stringify(db, null, 2), 'utf-8')
+let installedFile: CachedJsonFile<Record<string, string>> | null = null
+
+function getInstalledFile(): CachedJsonFile<Record<string, string>> {
+  installedFile ??= createCachedJsonFile(getInstalledDbPath(), () => ({}), normalizeInstalled)
+  return installedFile
+}
+
+function loadInstalled(): Promise<Record<string, string>> {
+  return getInstalledFile().read()
+}
+
+async function markInstalled(pluginId: string, date: string): Promise<void> {
+  await getInstalledFile().update((current) => ({ ...current, [pluginId]: date }))
 }
 
 // ─── Misc helpers ───────────────────────────────────────────────────────────
@@ -853,7 +871,7 @@ async function performInstall(
       }
     }
 
-    const settings = loadSettings()
+    const settings = await loadSettings()
     const downloadDir = skipScan ? tmpdir() : getQuarantineDir()
     // Date.now() один разрешение системного таймера Windows (~15.6мс) недостаточно,
     // чтобы отличить два параллельных запуска — добавляем случайный суффикс.
@@ -895,7 +913,7 @@ async function performInstall(
     win.webContents.send('install:progress', { pluginId, step: 'extract', pct: 0 })
     await installVst3FromZip(tmpFile, settings.vst3Path, win)
 
-    markInstalled(pluginId, new Date().toISOString())
+    await markInstalled(pluginId, new Date().toISOString())
     if (premium) await logStudioInstall(target)
 
     win.webContents.send('install:progress', { pluginId, step: 'done', pct: 100 })
@@ -1301,13 +1319,13 @@ function registerAppIpc(): void {
   ipcMain.handle('settings:get', () => loadSettings())
   ipcMain.handle('settings:getDefaultVst3Path', () => getDefaultVst3Path())
 
-  ipcMain.handle('settings:save', (event, settings: AppSettings) => {
+  ipcMain.handle('settings:save', async (event, settings: AppSettings) => {
     const blocked = rejectUntrustedSender(event, currentWin)
     if (blocked) return blocked
     if (!isValidVst3Path(settings?.vst3Path)) {
       return { ok: false, error: 'Некорректный путь к папке VST3.' }
     }
-    saveSettings(settings)
+    await saveSettings(settings)
     return { ok: true }
   })
 
@@ -1316,7 +1334,7 @@ function registerAppIpc(): void {
     const blocked = rejectUntrustedSender(event, currentWin)
     if (blocked) return { items: [], nextCursor: null }
 
-    const installed = loadInstalled()
+    const installed = await loadInstalled()
 
     try {
       const cursor = parseContentCursor(cursorValue)
@@ -1513,7 +1531,7 @@ function registerAppIpc(): void {
     if (!state.user) return { ok: false as const, error: 'Не удалось определить пользователя студии.' }
     try {
       const cursor = parseContentCursor(cursorValue)
-      const installed = loadInstalled()
+      const installed = await loadInstalled()
       type StudioRow = {
         id: string
         plugin_id: string
@@ -1574,7 +1592,7 @@ function registerAppIpc(): void {
         .order('install_order', { ascending: true })
       if (error) throw error
       const ids = ((data ?? []) as Array<{ plugin_id: string }>).map((r) => r.plugin_id)
-      const alreadyInstalled = loadInstalled()
+      const alreadyInstalled = await loadInstalled()
 
       let installed = 0
       const failed: Array<{ id: string; error: string }> = []
@@ -1756,7 +1774,7 @@ function registerAppIpc(): void {
     const blocked = rejectUntrustedSender(event, currentWin)
     if (blocked) return { items: [], nextCursor: null }
 
-    const installed = loadInstalled()
+    const installed = await loadInstalled()
     try {
       const cursor = parseContentCursor(cursorValue)
       const rows = await contentListCache.get<DbCommunityPlugin[]>(
@@ -1951,7 +1969,7 @@ function registerAppIpc(): void {
     const blocked = rejectUntrustedSender(event, currentWin)
     if (blocked) return { items: [], nextCursor: null }
 
-    const installed = loadInstalled()
+    const installed = await loadInstalled()
     try {
       const premiumFirst = kind === 'beat'
       const cursor = parseContentCursor(cursorValue, premiumFirst)
@@ -2254,7 +2272,7 @@ function registerAppIpc(): void {
 
         await assertScannedFileUnchanged(quarantineFile, scan.hash)
         copyFileSync(quarantineFile, destFile)
-        markInstalled(id, new Date().toISOString())
+        await markInstalled(id, new Date().toISOString())
         currentWin.webContents.send('install:progress', { pluginId: id, step: 'done', pct: 100 })
         // .flp открываем в ассоциированном приложении (FL Studio); остальное —
         // показываем в проводнике, чтобы пользователь сам решил, что делать.
@@ -2371,11 +2389,11 @@ function registerAppIpc(): void {
   })
 
   // ─── IPC: shell ───────────────────────────────────────────────────────────
-  ipcMain.handle('shell:openPath', (event, p: string) => {
+  ipcMain.handle('shell:openPath', async (event, p: string) => {
     const blocked = rejectUntrustedSender(event, currentWin)
     if (blocked) return blocked.error
 
-    const settingsPath = resolve(loadSettings().vst3Path)
+    const settingsPath = resolve((await loadSettings()).vst3Path)
     const target = resolve(String(p ?? ''))
     if (target !== settingsPath) {
       return 'Открывать можно только текущую папку VST3.'
