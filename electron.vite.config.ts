@@ -36,6 +36,16 @@ export default defineConfig({
         '@renderer': resolve('src/renderer/src')
       }
     },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks: {
+            'vendor-react': ['react', 'react-dom'],
+            'vendor-icons': ['lucide-react']
+          }
+        }
+      }
+    },
     // file:// responses do not pass through Electron webRequest. Inject the same
     // production CSP into the packaged HTML at build time.
     plugins: [react(), packagedRendererCspPlugin]

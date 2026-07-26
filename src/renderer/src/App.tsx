@@ -1,12 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { Suspense, useCallback, useEffect, useState } from 'react'
 import Home from './components/Home'
 import Catalog from './components/Catalog'
-import Vladon from './components/Vladon'
 import Marketplace from './components/Marketplace'
-import AssetMarket from './components/AssetMarket'
-import UploadPlugin from './components/UploadPlugin'
-import AdminCatalogUpload from './components/AdminCatalogUpload'
-import KeyManager from './components/KeyManager'
 import PremiumPage from './components/PremiumPage'
 import ReferralPage from './components/ReferralPage'
 import Settings from './components/Settings'
@@ -25,6 +20,12 @@ import { useStreak } from './hooks/useStreak'
 import { useI18n } from './i18n'
 import { applyTheme } from './utils/theme'
 import type { Tab } from './types'
+
+const Vladon = React.lazy(() => import('./components/Vladon'))
+const AssetMarket = React.lazy(() => import('./components/AssetMarket'))
+const UploadPlugin = React.lazy(() => import('./components/UploadPlugin'))
+const AdminCatalogUpload = React.lazy(() => import('./components/AdminCatalogUpload'))
+const KeyManager = React.lazy(() => import('./components/KeyManager'))
 
 // Разделы, в которых работает глобальный поиск из верхней панели
 const SEARCH_TABS: Tab[] = ['catalog', 'marketplace', 'flp', 'templates', 'loops', 'drumkits', 'beats', 'presets']
@@ -204,6 +205,14 @@ const IconChevronDown = () => (
 )
 
 const NAV_COLLAPSE_STORAGE_KEY = 'vst3manager.nav.collapsedSections'
+
+function SectionFallback(): React.ReactElement {
+  return (
+    <div className="flex h-full items-center justify-center">
+      <div className="h-5 w-5 animate-spin rounded-full border-2 border-app-border border-t-accent" />
+    </div>
+  )
+}
 
 // ─── App ──────────────────────────────────────────────────────────────────────
 
@@ -614,29 +623,31 @@ export default function App(): React.ReactElement {
         {/* Content */}
         <main className={`flex-1 overflow-hidden ${playerTrack ? 'pb-14' : ''}`}>
           <div key={tab} className="h-full animate-tab">
-            {tab === 'home'        && <Home onNavigate={setTab} genre={auth.state.onboardingGenre} />}
-            {tab === 'catalog'     && <Catalog />}
-            {tab === 'marketplace' && <Marketplace />}
-            {tab === 'vladon' && (
-              <Vladon user={auth.state.user ? { ...auth.state.user, isPremium } : null} isPremium={isPremium} />
-            )}
-            {tab === 'flp'         && <AssetMarket kind="flp" />}
-            {tab === 'templates'   && <AssetMarket kind="template" />}
-            {tab === 'loops'       && <AssetMarket kind="loop" />}
-            {tab === 'drumkits'    && <AssetMarket kind="drumkit" />}
-            {tab === 'beats'       && <AssetMarket kind="beat" />}
-            {tab === 'presets'     && <AssetMarket kind="preset" />}
-            {tab === 'upload'      && <UploadPlugin />}
-            {tab === 'adminCatalog' && <AdminCatalogUpload />}
-            {tab === 'keys'        && <KeyManager />}
-            {tab === 'premium'     && <PremiumPage />}
-            {tab === 'referral'    && (
-              <ReferralPage
-                externalCode={referralDeepLinkCode}
-                onExternalCodeConsumed={consumeReferralDeepLinkCode}
-              />
-            )}
-            {tab === 'settings'    && <Settings />}
+            <Suspense fallback={<SectionFallback />}>
+              {tab === 'home'        && <Home onNavigate={setTab} genre={auth.state.onboardingGenre} />}
+              {tab === 'catalog'     && <Catalog />}
+              {tab === 'marketplace' && <Marketplace />}
+              {tab === 'vladon' && (
+                <Vladon user={auth.state.user ? { ...auth.state.user, isPremium } : null} isPremium={isPremium} />
+              )}
+              {tab === 'flp'         && <AssetMarket kind="flp" />}
+              {tab === 'templates'   && <AssetMarket kind="template" />}
+              {tab === 'loops'       && <AssetMarket kind="loop" />}
+              {tab === 'drumkits'    && <AssetMarket kind="drumkit" />}
+              {tab === 'beats'       && <AssetMarket kind="beat" />}
+              {tab === 'presets'     && <AssetMarket kind="preset" />}
+              {tab === 'upload'      && <UploadPlugin />}
+              {tab === 'adminCatalog' && <AdminCatalogUpload />}
+              {tab === 'keys'        && <KeyManager />}
+              {tab === 'premium'     && <PremiumPage />}
+              {tab === 'referral'    && (
+                <ReferralPage
+                  externalCode={referralDeepLinkCode}
+                  onExternalCodeConsumed={consumeReferralDeepLinkCode}
+                />
+              )}
+              {tab === 'settings'    && <Settings />}
+            </Suspense>
           </div>
         </main>
       </div>
