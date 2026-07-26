@@ -31,6 +31,10 @@ jobs:
       - name: Install (clean, from lockfile)
         run: npm ci
 
+      - name: Schema smoke test
+        shell: pwsh
+        run: ./supabase/test/schema-smoke.ps1
+
       - name: Lint
         run: npm run lint
 

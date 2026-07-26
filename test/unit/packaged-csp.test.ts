@@ -1,0 +1,29 @@
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+const root = resolve(process.cwd())
+
+describe('CSP собранного renderer', () => {
+  it('встраивает строгую production-политику в index.html', { timeout: 120_000 }, () => {
+    const npmCli = process.env.npm_execpath
+    if (!npmCli) throw new Error('Не найден путь к npm CLI.')
+    execFileSync(process.execPath, [npmCli, 'run', 'build'], { cwd: root, stdio: 'pipe' })
+
+    const html = readFileSync(join(root, 'out', 'renderer', 'index.html'), 'utf8')
+    const content = html.match(
+      /<meta[^>]+http-equiv=["']Content-Security-Policy["'][^>]+content=["']([^"']+)["'][^>]*>/i
+    )?.[1]
+
+    expect(content, 'В собранном renderer отсутствует meta Content-Security-Policy').toBeDefined()
+    const normalized = content
+      ?.replaceAll('&#39;', "'")
+      .replaceAll('&quot;', '"')
+      .replaceAll('&amp;', '&')
+    const scriptSrc = normalized?.split(';').find((directive) => directive.trim().startsWith('script-src'))
+    expect(scriptSrc?.trim()).toBe("script-src 'self'")
+    expect(scriptSrc).not.toContain("'unsafe-inline'")
+    expect(scriptSrc).not.toContain("'unsafe-eval'")
+  })
+})
